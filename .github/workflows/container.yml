@@ -5,7 +5,7 @@
 # ══════════════════════════════════════════════════════════════════════════════
 # 生产的节点仓 workflow 由 gdq.capacity.gha.provision.k8s_node 从 container.yml.tmpl
 # 渲染并推送, 那份是**机器生成、公开可读**的, 所以零注释、单个不透明 secret、
-# 每仓不同形(防泄漏纪律见 quant/k8s-manifests/k8s/gha/README.sh)。
+# 每仓不同形(防泄漏纪律见 k8s-manifests/k8s/gha/README.sh)。
 # 本文件相反: 目标是**看得懂、能分步排查** —— 具名 secret、带注释、四个具名 step。
 #
 # ★★★ 前提更正 (2026-09-01): 从前这里写着"它跑在本仓(自己人可读)"。**那是错的。**
