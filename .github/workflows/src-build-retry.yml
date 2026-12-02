@@ -1,5 +1,5 @@
 # 第二个 registry 的登录在某些 runner 上整台不通 (见 src-build.yml 里 "Login to second registry" 的注释):
-# 只有这一步失败时, 在新 runner 上重跑失败的任务一次。别的失败 (构建、收尾脚本) 不重跑, 由告警通知人。
+# 只有这一步失败时, 在新 runner 上重跑失败的任务一次。别的失败 (构建、收尾脚本) 不重跑, 由 src-build-alert.yml 通知人。
 name: Source Build retry
 
 on:
