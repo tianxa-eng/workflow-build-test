@@ -47,6 +47,8 @@ jobs:
       - name: Fetch source
         run: |
           set -euo pipefail
+          # 构建用时从这里起算 (runner 开始干活), 写进结果状态的描述: 人据此估计一次改动多久后拿到结果
+          echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
           [ -n "$SRC_REPO" ] || { echo "::error::unknown source '${{ inputs.source }}'"; exit 1; }
           git init -q src
           cd src
@@ -86,9 +88,13 @@ jobs:
         env:
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
         run: |
+          took=$(( $(date +%s) - STARTED ))
+          if [ "$took" -ge 3600 ]; then took="$((took / 3600))小时$((took % 3600 / 60))分"
+          elif [ "$took" -ge 60 ]; then took="$((took / 60))分$((took % 60))秒"
+          else took="${took}秒"; fi
           curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $PAT_FOR_SRC_GD_DEV" \
             "https://api.github.com/repos/$SRC_REPO/statuses/$REF" \
-            -d "{\"state\":\"$STATE\",\"context\":\"$STATUS_CONTEXT\",\"description\":\"$STATE\",\"target_url\":\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\"}"
+            -d "{\"state\":\"$STATE\",\"context\":\"$STATUS_CONTEXT\",\"description\":\"$STATE, 构建用时 $took\",\"target_url\":\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\"}"
 
   # 串行的收尾 (同一个 source 一次一个): 源码里有 .github/public-build/after.sh 才跑, 例如把 :latest 移到最新的已建提交。
   # 排队中较早的那次被 concurrency 取消无妨, 收尾脚本按 registry 里已有的东西重算。
