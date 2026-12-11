@@ -1,5 +1,30 @@
 # 通用构建, 只被 src-build-<source>.yml 调用 (每个源仓库一个入口, Actions 页面按 workflow 过滤, run 标题带短 hash)。
 # 加一个源仓库: 复制一份入口文件, 改 name / run-name / source, 再加 secret SRC_REPO_<SOURCE>。
+#
+# 这里只是固定的骨架, 每一步做什么都在源仓库的 .github/public-build/ 里 (源仓库加需求只改那边, 这里不动):
+#   sparse / mask / images   取哪些路径 / 日志里遮哪些词 / images 简写 -> 名字 (状态名 public-build/<名字>)
+#   run.sh                   build job 的构建; 输出另存一份 ($RUNNER_TEMP/build.log) 给 report.sh done
+#   report.sh start|done     build job 开工时与结束时 (成败都) 的回报; 没有这个钩子或它出错时, 这里退回一句通用的状态
+#   after.sh                 build 成功之后, 同一个 source 串行的收尾
+#   sync2.sh                 after 之后, 自己串行组里的慢同步 (第二个 registry)
+#   report.sh job after|sync2  after / sync2 跑完 (成败都) 的回报。失败的告警也由源仓库那边发: 本仓库不存告警的 token
+# 钩子拿到的环境: SRC_REPO、REF、IMAGES、STARTED (这个 job 开工的时刻)、PAT_FOR_SRC_GD_DEV 与 GHA 自带的; build job 另有 STATUS_CONTEXT,
+# report.sh done / job 另有 STATE 与 BUILD_LOG (这个 job 里那个钩子的输出)。
+#
+# 本流水线 (src-build*.yml) 用到的 secret 与各自要的权限 (换 token 时照这张表建, 不多给):
+#   SRC_REPO_<SOURCE>    源仓库的 <owner>/<名>。不是凭据: 放 secret 只为不在公开仓库里写出名字
+#   PAT_FOR_SRC_GD_DEV   fine-grained PAT, 资源 owner = 源仓库的 owner, 仓库 = 各源仓库 (+ 它们私有的子模块仓库, 只要 Contents 读):
+#                          Contents: Read and write  取源码与子模块; 收尾推发版分支; report.sh 失败时对源仓库发 repository_dispatch
+#                          Commit statuses: Read and write  report.sh 读写 public-build/<名字>; 收尾写源仓库 PR 的进度状态
+#                          Pull requests: Read and write  收尾开 / 改发版 PR、读 PR 的头提交
+#                          (Metadata: Read 自动带上; 别的都不要)
+#   GHCR_TOKEN_MONO_FOR_TIANXA_GITHUB_ACTIONS
+#                        classic PAT (GitHub Packages 不认 fine-grained), scope write:packages; 账号要能写镜像所在组织的 ghcr 包
+#                          (run.sh 推 sha-<提交> 与层缓存、after.sh 移 :latest、sync2.sh 读 ghcr)
+#   TCR_REGISTRY / TCR_OWNER   第二个 registry 的地址与命名空间。不是凭据
+#   DOCKER_USERNAME_TCR / DOCKER_PASSWORD_TCR   第二个 registry 能推那个命名空间的账号 (只有 sync2 用)
+#   github.token         各 workflow 的 permissions 里逐个声明: 本文件 {} (不用), src-build-retry.yml actions: write
+# 源仓库那边对本仓库发 workflow_dispatch 的 token 存在源仓库, 只要本仓库的 Actions: Read and write。
 name: Source Build (reusable)
 
 on:
@@ -13,11 +38,6 @@ on:
         description: source commit
         required: true
         type: string
-      base:
-        description: commit to compare against (optional)
-        required: false
-        type: string
-        default: ""
       images:
         description: which images to build (short codes the source maps to its own names; empty = the source decides)
         required: false
@@ -38,7 +58,6 @@ env:
   # 写回源仓库的状态名 STATUS_CONTEXT 由 Fetch source 定 (经 GITHUB_ENV, 不在这里声明: 两处同名时谁优先不必去记):
   # 一个提交分镜像建时各写各的, 用源仓库自己的全称 public-build/<全称> (照源码里的 .github/public-build/images, 每行 "<简写> <全称>";
   # 先 add-mask, 本仓库的日志里仍只见简写)。源码没取到就失败时, Report result 只能退回简写
-  BASE: ${{ inputs.base }}
 
 jobs:
   build:
@@ -55,7 +74,7 @@ jobs:
           cd src
           git remote add origin "https://x-access-token:${PAT_FOR_SRC_GD_DEV}@github.com/${SRC_REPO}.git"
           git sparse-checkout set --no-cone /.github/public-build/
-          git fetch -q --depth 1 --filter=blob:none origin "$REF" ${BASE:+"$BASE"}
+          git fetch -q --depth 1 --filter=blob:none origin "$REF"
           git checkout -q "$REF"
           while IFS= read -r w; do [ -z "$w" ] || echo "::add-mask::$w"; done < .github/public-build/mask
           context=public-build
@@ -72,8 +91,13 @@ jobs:
           fi
           git log -1 --format='%H %s'
 
-      - name: Report pending
+      - name: Report start
         run: |
+          hook=src/.github/public-build/report.sh
+          if [ -f "$hook" ]; then
+            bash "$hook" start && exit 0
+            echo "::warning::源仓库的 report.sh start 出错, 退回通用的回报"
+          fi
           curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $PAT_FOR_SRC_GD_DEV" \
             "https://api.github.com/repos/$SRC_REPO/statuses/$REF" \
             -d "{\"state\":\"pending\",\"context\":\"$STATUS_CONTEXT\",\"description\":\"building\",\"target_url\":\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\"}"
@@ -90,13 +114,21 @@ jobs:
 
       - name: Build
         working-directory: src
-        run: bash .github/public-build/run.sh
+        run: |
+          set -o pipefail
+          bash .github/public-build/run.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Report result
         if: always()
         env:
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          BUILD_LOG: ${{ runner.temp }}/build.log
         run: |
+          hook=src/.github/public-build/report.sh
+          if [ -f "$hook" ]; then
+            bash "$hook" done && exit 0
+            echo "::warning::源仓库的 report.sh done 出错, 退回通用的回报"
+          fi
           context=${STATUS_CONTEXT:-public-build${IMAGES:+/$IMAGES}}  # 空 = 源码没取到 (Fetch source 失败), 只知道简写
           took=$(( $(date +%s) - STARTED ))
           if [ "$took" -ge 3600 ]; then took="$((took / 3600))小时$((took % 3600 / 60))分"
@@ -120,6 +152,7 @@ jobs:
         id: fetch
         run: |
           set -euo pipefail
+          echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
           git init -q src
           cd src
           git remote add origin "https://x-access-token:${PAT_FOR_SRC_GD_DEV}@github.com/${SRC_REPO}.git"
@@ -140,7 +173,19 @@ jobs:
       - name: After
         if: steps.fetch.outputs.run == '1'
         working-directory: src
-        run: bash .github/public-build/after.sh
+        run: |
+          set -o pipefail
+          bash .github/public-build/after.sh 2>&1 | tee "$RUNNER_TEMP/job.log"
+
+      - name: Report result
+        if: always() && steps.fetch.outputs.run == '1'
+        env:
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          BUILD_LOG: ${{ runner.temp }}/job.log
+        run: |
+          hook=src/.github/public-build/report.sh
+          [ -f "$hook" ] || exit 0
+          bash "$hook" job after || echo "::warning::源仓库的 report.sh job after 出错: 这一步的结论没回报到源仓库"
 
   # 第二个 registry (境内, 链路慢, 一次可达数小时) 的同步: 源码里有 .github/public-build/sync2.sh 才跑。
   # 自己的串行组, 与 after 互不排队; 排队的只留最新一个 (连着合并多个提交时合并成只拷最新那个)。
@@ -160,6 +205,7 @@ jobs:
         id: fetch
         run: |
           set -euo pipefail
+          echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
           git init -q src
           cd src
           git remote add origin "https://x-access-token:${PAT_FOR_SRC_GD_DEV}@github.com/${SRC_REPO}.git"
@@ -181,6 +227,7 @@ jobs:
       # 同一台 runner 上连试 5 次、3 分钟都不通 (run 40487243601), 换一台新 runner 几分钟后就通: 所以这里只重试一次就失败,
       # 由 src-build-retry.yml 在新 runner 上重跑这个任务 (按步骤名 "Login to second registry" 认, 改名要同步改那边)。
       - name: Login to second registry
+        id: login2
         if: steps.fetch.outputs.run == '1' && env.REGISTRY2 != ''
         env:
           REGISTRY2_USERNAME: ${{ secrets.DOCKER_USERNAME_TCR }}
@@ -199,5 +246,18 @@ jobs:
       - name: Sync second registry
         if: steps.fetch.outputs.run == '1'
         working-directory: src
-        run: bash .github/public-build/sync2.sh
+        run: |
+          set -o pipefail
+          bash .github/public-build/sync2.sh 2>&1 | tee "$RUNNER_TEMP/job.log"
+
+      # 第一次只挂在第二个 registry 的登录上: src-build-retry.yml 会换台 runner 重跑, 等重跑的结论再回报
+      - name: Report result
+        if: always() && steps.fetch.outputs.run == '1' && !(github.run_attempt == 1 && steps.login2.outcome == 'failure')
+        env:
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          BUILD_LOG: ${{ runner.temp }}/job.log
+        run: |
+          hook=src/.github/public-build/report.sh
+          [ -f "$hook" ] || exit 0
+          bash "$hook" job sync2 || echo "::warning::源仓库的 report.sh job sync2 出错: 这一步的结论没回报到源仓库"
 

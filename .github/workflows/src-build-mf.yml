@@ -8,10 +8,6 @@ on:
       ref:
         description: source commit
         required: true
-      base:
-        description: commit to compare against (optional)
-        required: false
-        default: ""
       short:
         description: short commit id shown in the run title
         required: true
@@ -28,6 +24,5 @@ jobs:
     with:
       source: MF
       ref: ${{ inputs.ref }}
-      base: ${{ inputs.base }}
       images: ${{ inputs.images }}
     secrets: inherit
