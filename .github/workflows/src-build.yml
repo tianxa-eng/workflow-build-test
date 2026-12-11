@@ -1,5 +1,13 @@
 # 通用构建, 只被 src-build-<source>.yml 调用 (每个源仓库一个入口, Actions 页面按 workflow 过滤, run 标题带短 hash)。
 # 加一个源仓库: 复制一份入口文件, 改 name / run-name / source, 再加 secret SRC_REPO_<SOURCE>。
+#
+# 这里只是固定的骨架, 每一步做什么都在源仓库的 .github/public-build/ 里 (源仓库加需求只改那边, 这里不动):
+#   sparse / mask / images   取哪些路径 / 日志里遮哪些词 / images 简写 -> 名字 (状态名 public-build/<名字>)
+#   run.sh                   build job 的构建; 输出另存一份 ($RUNNER_TEMP/build.log) 给 report.sh done
+#   report.sh start|done     build job 开工时与结束时 (成败都) 的回报; 没有这个钩子或它出错时, 这里退回一句通用的状态
+#   after.sh                 build 成功之后, 同一个 source 串行的收尾
+#   sync2.sh                 after 之后, 自己串行组里的慢同步 (第二个 registry)
+# 钩子拿到的环境: SRC_REPO、REF、IMAGES、STATUS_CONTEXT、STARTED、PAT_FOR_SRC_GD_DEV 与 GHA 自带的; report.sh done 另有 STATE、BUILD_LOG。
 name: Source Build (reusable)
 
 on:
@@ -13,11 +21,6 @@ on:
         description: source commit
         required: true
         type: string
-      base:
-        description: commit to compare against (optional)
-        required: false
-        type: string
-        default: ""
       images:
         description: which images to build (short codes the source maps to its own names; empty = the source decides)
         required: false
@@ -38,7 +41,6 @@ env:
   # 写回源仓库的状态名 STATUS_CONTEXT 由 Fetch source 定 (经 GITHUB_ENV, 不在这里声明: 两处同名时谁优先不必去记):
   # 一个提交分镜像建时各写各的, 用源仓库自己的全称 public-build/<全称> (照源码里的 .github/public-build/images, 每行 "<简写> <全称>";
   # 先 add-mask, 本仓库的日志里仍只见简写)。源码没取到就失败时, Report result 只能退回简写
-  BASE: ${{ inputs.base }}
 
 jobs:
   build:
@@ -55,7 +57,7 @@ jobs:
           cd src
           git remote add origin "https://x-access-token:${PAT_FOR_SRC_GD_DEV}@github.com/${SRC_REPO}.git"
           git sparse-checkout set --no-cone /.github/public-build/
-          git fetch -q --depth 1 --filter=blob:none origin "$REF" ${BASE:+"$BASE"}
+          git fetch -q --depth 1 --filter=blob:none origin "$REF"
           git checkout -q "$REF"
           while IFS= read -r w; do [ -z "$w" ] || echo "::add-mask::$w"; done < .github/public-build/mask
           context=public-build
@@ -72,8 +74,13 @@ jobs:
           fi
           git log -1 --format='%H %s'
 
-      - name: Report pending
+      - name: Report start
         run: |
+          hook=src/.github/public-build/report.sh
+          if [ -f "$hook" ]; then
+            bash "$hook" start && exit 0
+            echo "::warning::源仓库的 report.sh start 出错, 退回通用的回报"
+          fi
           curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $PAT_FOR_SRC_GD_DEV" \
             "https://api.github.com/repos/$SRC_REPO/statuses/$REF" \
             -d "{\"state\":\"pending\",\"context\":\"$STATUS_CONTEXT\",\"description\":\"building\",\"target_url\":\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\"}"
@@ -90,13 +97,21 @@ jobs:
 
       - name: Build
         working-directory: src
-        run: bash .github/public-build/run.sh
+        run: |
+          set -o pipefail
+          bash .github/public-build/run.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Report result
         if: always()
         env:
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          BUILD_LOG: ${{ runner.temp }}/build.log
         run: |
+          hook=src/.github/public-build/report.sh
+          if [ -f "$hook" ]; then
+            bash "$hook" done && exit 0
+            echo "::warning::源仓库的 report.sh done 出错, 退回通用的回报"
+          fi
           context=${STATUS_CONTEXT:-public-build${IMAGES:+/$IMAGES}}  # 空 = 源码没取到 (Fetch source 失败), 只知道简写
           took=$(( $(date +%s) - STARTED ))
           if [ "$took" -ge 3600 ]; then took="$((took / 3600))小时$((took % 3600 / 60))分"
