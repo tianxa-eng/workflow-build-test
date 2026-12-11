@@ -8,6 +8,22 @@
 #   after.sh                 build 成功之后, 同一个 source 串行的收尾
 #   sync2.sh                 after 之后, 自己串行组里的慢同步 (第二个 registry)
 # 钩子拿到的环境: SRC_REPO、REF、IMAGES、STATUS_CONTEXT、STARTED、PAT_FOR_SRC_GD_DEV 与 GHA 自带的; report.sh done 另有 STATE、BUILD_LOG。
+#
+# 本流水线 (src-build*.yml) 用到的 secret 与各自要的权限 (换 token 时照这张表建, 不多给):
+#   SRC_REPO_<SOURCE>    源仓库的 <owner>/<名>。不是凭据: 放 secret 只为不在公开仓库里写出名字
+#   PAT_FOR_SRC_GD_DEV   fine-grained PAT, 资源 owner = 源仓库的 owner, 仓库 = 各源仓库 (+ 它们私有的子模块仓库, 只要 Contents 读):
+#                          Contents: Read and write  取源码与子模块; 收尾推发版分支; report.sh 失败时对源仓库发 repository_dispatch
+#                          Commit statuses: Read and write  report.sh 读写 public-build/<名字>; 收尾写源仓库 PR 的进度状态
+#                          Pull requests: Read and write  收尾开 / 改发版 PR、读 PR 的头提交
+#                          (Metadata: Read 自动带上; 别的都不要)
+#   GHCR_TOKEN_MONO_FOR_TIANXA_GITHUB_ACTIONS
+#                        classic PAT (GitHub Packages 不认 fine-grained), scope write:packages; 账号要能写镜像所在组织的 ghcr 包
+#                          (run.sh 推 sha-<提交> 与层缓存、after.sh 移 :latest、sync2.sh 读 ghcr)
+#   TCR_REGISTRY / TCR_OWNER   第二个 registry 的地址与命名空间。不是凭据
+#   DOCKER_USERNAME_TCR / DOCKER_PASSWORD_TCR   第二个 registry 能推那个命名空间的账号 (只有 sync2 用)
+#   TELEGRAM_BOT_TOKEN   告警 bot 的 token, bot 要在告警群里 (只有 src-build-alert.yml 用)
+#   github.token         各 workflow 的 permissions 里逐个声明: 本文件 {} (不用), src-build-retry.yml actions: write, src-build-alert.yml actions: read
+# 源仓库那边对本仓库发 workflow_dispatch 的 token 存在源仓库, 只要本仓库的 Actions: Read and write。
 name: Source Build (reusable)
 
 on:
