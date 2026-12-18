@@ -1,0 +1,52 @@
+name: Source Event MF
+# run-name 的表达式没有截取子串的函数, 所以短 hash 由触发方 (转发服务) 传 (short)
+run-name: MF ${{ inputs.event }} ${{ inputs.short }}${{ inputs.pr && format(' PR{0}', inputs.pr) || '' }} ${{ inputs.images }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      event:
+        description: pull_request / push / manual
+        required: true
+        default: manual
+      ref:
+        description: source commit (manual may name a branch)
+        required: true
+        default: main
+      short:
+        description: short commit id shown in the run title
+        required: false
+        default: ""
+      pr:
+        description: PR number (pull_request)
+        required: false
+        default: ""
+      base:
+        description: PR base commit (pull_request)
+        required: false
+        default: ""
+      before:
+        description: head before the push (push)
+        required: false
+        default: ""
+      images:
+        description: short codes to build (manual; empty = the source decides)
+        required: false
+        default: ""
+
+# 只给 trigger 对 src-build-mf.yml 发 workflow_dispatch 用 (src-event.yml 里逐个 job 再收窄)
+permissions:
+  actions: write
+
+jobs:
+  event:
+    uses: ./.github/workflows/src-event.yml
+    with:
+      source: MF
+      event: ${{ inputs.event }}
+      ref: ${{ inputs.ref }}
+      pr: ${{ inputs.pr }}
+      base: ${{ inputs.base }}
+      before: ${{ inputs.before }}
+      images: ${{ inputs.images }}
+    secrets: inherit

@@ -16,15 +16,19 @@
 #   PAT_FOR_SRC_GD_DEV   fine-grained PAT, 资源 owner = 源仓库的 owner, 仓库 = 各源仓库 (+ 它们私有的子模块仓库, 只要 Contents 读):
 #                          Contents: Read and write  取源码与子模块; 收尾推发版分支; report.sh 失败时对源仓库发 repository_dispatch
 #                          Commit statuses: Read and write  report.sh 读写 public-build/<名字>; 收尾写源仓库 PR 的进度状态
-#                          Pull requests: Read and write  收尾开 / 改发版 PR、读 PR 的头提交
+#                          Pull requests: Read and write  收尾开 / 改发版 PR、读 PR 的头提交; src-event.yml 的 trigger 给合并进来的 PR
+#                                                         打 label (没有就先建: 建 label 有 Issues 或 Pull requests 的写权限之一即可)
+#                          Checks: Read  src-event.yml 的 trigger 看源仓库发版 PR 的检查失败没有
 #                          (Metadata: Read 自动带上; 别的都不要)
 #   GHCR_TOKEN_MONO_FOR_TIANXA_GITHUB_ACTIONS
 #                        classic PAT (GitHub Packages 不认 fine-grained), scope write:packages; 账号要能写镜像所在组织的 ghcr 包
 #                          (run.sh 推 sha-<提交> 与层缓存、after.sh 移 :latest、sync2.sh 读 ghcr)
 #   TCR_REGISTRY / TCR_OWNER   第二个 registry 的地址与命名空间。不是凭据
 #   DOCKER_USERNAME_TCR / DOCKER_PASSWORD_TCR   第二个 registry 能推那个命名空间的账号 (只有 sync2 用)
-#   github.token         各 workflow 的 permissions 里逐个声明: 本文件 {} (不用), src-build-retry.yml actions: write
-# 源仓库那边对本仓库发 workflow_dispatch 的 token 存在源仓库, 只要本仓库的 Actions: Read and write。
+#   github.token         各 workflow 的 permissions 里逐个声明: 本文件 {} (不用), src-build-retry.yml actions: write,
+#                        src-event.yml 的 trigger actions: write (对本文件的入口发 workflow_dispatch)
+# 对本仓库发 workflow_dispatch 的 token 只要本仓库的 Actions: Read and write, 存在发的那一方: 事件走 src-event-<source>.yml 的源仓库
+# (MF) 由 webhook 经转发服务发, token 只在转发服务里, 构建由 src-event.yml 的 trigger 用 github.token 发; 还没改过来的 (MN) 存在源仓库。
 name: Source Build (reusable)
 
 on:

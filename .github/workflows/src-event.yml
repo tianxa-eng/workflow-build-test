@@ -1,0 +1,126 @@
+# 源仓库事件 (PR、推 main、手动) 的通用处理, 只被 src-event-<source>.yml 调用 (每个源仓库一个入口, 与 src-build-<source>.yml 并列)。
+# 源仓库是私有的: 它的事件由 webhook 经转发服务 (不在本仓库) 对入口发 workflow_dispatch, 源仓库自己不再为每个事件起 job。
+# 加一个源仓库: 复制一份入口文件, 改 name / run-name / source (secret SRC_REPO_<SOURCE> 与构建共用)。
+#
+# 和 src-build.yml 一样只是固定的骨架, 每一步做什么都在源仓库的 .github/public-build/event.sh (源仓库加需求只改那边, 这里不动):
+#   event.sh trigger   算这次要建什么, 对 src-build-<source>.yml 发 workflow_dispatch, 写回源仓库的状态
+#   event.sh check     源仓库自己的单测与静态检查, 结论写回源仓库的状态 (被新推送取消时另调 event.sh check-cancelled)
+# 两个 job 并行, 互不等。源码在 REF 上没有 event.sh (改成这样之前的提交) 时什么都不做。
+# 本仓库公开: 钩子只打它愿意公开的几行, 输出的细节、失败的详情由钩子写回源仓库 (失败经 repository_dispatch, 同构建失败)。
+# 钩子拿到的环境: SRC_REPO、EVENT (pull_request / push / manual)、REF、PR、BASE、BEFORE、IMAGES、STARTED (这个 job 开工的时刻)、
+# PAT_FOR_SRC_GD_DEV 与 GHA 自带的; trigger 另有 DISPATCH_TOKEN。
+#
+# 用到的 secret 与权限 (表见 src-build.yml 的文件头, 不多存一个 token):
+#   SRC_REPO_<SOURCE>    同 src-build.yml
+#   PAT_FOR_SRC_GD_DEV   同 src-build.yml; 这里另要 (trigger 看发版 PR 的检查): Checks: Read
+#   github.token         trigger 对本仓库的 src-build-<source>.yml 发 workflow_dispatch: actions: write (GITHUB_TOKEN 发的 workflow_dispatch 照样起 run)
+name: Source Event (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      source:
+        description: source key (MN / MF)
+        required: true
+        type: string
+      event:
+        description: pull_request / push / manual
+        required: true
+        type: string
+      ref:
+        description: source commit (PR head / pushed head; manual may name a branch)
+        required: true
+        type: string
+      pr:
+        description: PR number (pull_request)
+        required: false
+        type: string
+        default: ""
+      base:
+        description: PR base commit (pull_request)
+        required: false
+        type: string
+        default: ""
+      before:
+        description: head before the push (push)
+        required: false
+        type: string
+        default: ""
+      images:
+        description: short codes to build (manual; empty = the source decides)
+        required: false
+        type: string
+        default: ""
+
+permissions: {}
+
+env:
+  SRC_REPO: ${{ secrets[format('SRC_REPO_{0}', inputs.source)] }}
+  PAT_FOR_SRC_GD_DEV: ${{ secrets.PAT_FOR_SRC_GD_DEV }}
+  EVENT: ${{ inputs.event }}
+  REF: ${{ inputs.ref }}
+  PR: ${{ inputs.pr }}
+  BASE: ${{ inputs.base }}
+  BEFORE: ${{ inputs.before }}
+  IMAGES: ${{ inputs.images }}
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+    steps:
+      - &fetch
+        name: Fetch source
+        id: fetch
+        run: |
+          set -euo pipefail
+          echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          [ -n "$SRC_REPO" ] || { echo "::error::unknown source '${{ inputs.source }}'"; exit 1; }
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${PAT_FOR_SRC_GD_DEV}@github.com/${SRC_REPO}.git"
+          # 钩子要算改动与 main 的历史: 取 main 的全部历史与 REF, 文件内容按需取
+          git fetch -q --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main "$REF"
+          # 与谁比 (PR 的 base、推之前的头) 多半已在 main 的历史里; 不在 (main 被改写过) 时再取一次, 取不到由钩子报
+          for c in $BASE $BEFORE; do git cat-file -e "$c^{commit}" 2>/dev/null || git fetch -q --filter=blob:none origin "$c" || true; done
+          git checkout -q "$REF"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"   # 手动时 REF 可以是分支名; 钩子拿到的是提交 (下面每步的 env)
+          if [ -f .github/public-build/mask ]; then
+            while IFS= read -r w; do [ -z "$w" ] || echo "::add-mask::$w"; done < .github/public-build/mask
+          fi
+          [ -f .github/public-build/event.sh ] && echo "run=1" >> "$GITHUB_OUTPUT" || echo "源码在这个提交上没有事件钩子: 什么都不做"
+
+      - name: Trigger
+        if: steps.fetch.outputs.run == '1'
+        working-directory: src
+        env:
+          REF: ${{ steps.fetch.outputs.sha }}
+          DISPATCH_TOKEN: ${{ github.token }}
+        run: bash .github/public-build/event.sh trigger
+
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # 同一个 PR (或推 main) 的较早一轮被新推送取代时取消: 结论只看最新的
+    concurrency:
+      group: src-check-${{ inputs.source }}-${{ inputs.pr || inputs.event }}
+      cancel-in-progress: true
+    steps:
+      - *fetch
+
+      - name: Check
+        if: steps.fetch.outputs.run == '1'
+        working-directory: src
+        env:
+          REF: ${{ steps.fetch.outputs.sha }}
+        run: bash .github/public-build/event.sh check
+
+      # 被同一个 PR 的新推送取代 (上面的 concurrency): 让钩子把这个提交上 "检查中" 的状态收掉, 不留一条永远的 pending
+      - name: Report cancelled
+        if: cancelled() && steps.fetch.outputs.run == '1'
+        working-directory: src
+        env:
+          REF: ${{ steps.fetch.outputs.sha }}
+        run: bash .github/public-build/event.sh check-cancelled
