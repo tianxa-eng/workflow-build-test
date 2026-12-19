@@ -8,6 +8,5 @@
     "allowJs": true,
     "skipLibCheck": true
   },
-  
   "include": ["cloudflare.config.ts", "vite.config.mts"]
 }
