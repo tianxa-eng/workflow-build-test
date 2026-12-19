@@ -3,10 +3,10 @@ name: Relay test
 
 on:
   pull_request:
-    paths: [relay/**, .github/workflows/src-event.yml, .github/workflows/relay-test.yml]
+    paths: [relay/**, .github/workflows/src-event.yml, .github/workflows/src-cron.yml, .github/workflows/relay-test.yml]
   push:
     branches: [main]
-    paths: [relay/**, .github/workflows/src-event.yml, .github/workflows/relay-test.yml]
+    paths: [relay/**, .github/workflows/src-event.yml, .github/workflows/src-cron.yml, .github/workflows/relay-test.yml]
 
 permissions:
   contents: read
@@ -16,6 +16,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803   # v6.1.0
       - run: node --test
         working-directory: relay
+      # node 收的, Workers 的运行时不一定收 (例: 导出一个字符串): 那样部署时才被拒, 线上还是旧的一版。在真的运行时里起一次
+      - name: Boot in the Workers runtime
+        working-directory: relay
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          npx -y wrangler@4.176.0 dev --port 8799 > /tmp/dev.log 2>&1 &
+          for _ in $(seq 60); do
+            sleep 1
+            [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8799/)" != 405 ] || exit 0
+          done
+          cat /tmp/dev.log
+          exit 1

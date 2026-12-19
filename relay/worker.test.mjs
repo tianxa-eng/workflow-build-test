@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac, createPublicKey, createVerify, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import worker, { CHECKS, dispatch, planPush, readRound, writeRound } from "./worker.js";
+import worker, { CHECKS, CRONS, dispatch, planPush, readRound, writeRound } from "./worker.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
 const REPO = "o/private-name";
@@ -198,4 +198,16 @@ test("两条 check 的名字就是 src-event.yml 的两个 job, 发的 inputs �
   const calls = fakeGithub();
   await send("push", push());
   assert.deepEqual(Object.keys(calls.find((c) => c.path.endsWith("/dispatches")).body.inputs).sort(), declared.sort(), "多给一个没声明的 input, GitHub 整个拒绝 (422)");
+});
+
+test("定时: 按点起 src-cron.yml, 每天一次的那条是上游升级; 没起成, 控制台里是失败", async () => {
+  const crons = [.../crons = \[(.*)\]/.exec(readFileSync(new URL("./wrangler.toml", import.meta.url), "utf8"))[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(crons.includes(CRONS.daily), "wrangler.toml 的 crons 与 worker.js 的 CRONS 对不上: 上游升级再也不会跑");
+  const calls = fakeGithub();
+  for (const cron of crons) await worker.scheduled({ cron }, ENV);
+  assert.deepEqual(calls.map((c) => [c.path, c.token, c.body.ref, c.body.inputs]), crons.map((cron) => ["repos/t/build/actions/workflows/src-cron.yml/dispatches", "tok", "main", { daily: String(cron === CRONS.daily) }]));
+  const yml = readFileSync(new URL("../.github/workflows/src-cron.yml", import.meta.url), "utf8");
+  assert.match(yml, /^      daily:$/m, "多给一个没声明的 input, GitHub 整个拒绝 (422)");
+  fakeGithub({ "/dispatches": [403, { message: "no" }] });
+  await assert.rejects(worker.scheduled({ cron: CRONS.daily }, ENV), /src-cron\.yml: HTTP 403/);
 });
