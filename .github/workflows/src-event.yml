@@ -1,0 +1,226 @@
+# 源仓库的事件: 在这里 (公开仓, 不计分钟) 跑它的检查、算要建什么、每日升级、合并。源仓库 (私有) 自己一个 workflow 都不用留: 它的 Actions 分钟用完了, 流程照样走得通。
+# 谁发: relay/ 的转发服务 (收源仓库的 webhook; PR 页上点 Re-run、点 check 上的按钮也经它)、src-cron.yml (定时)、src-build-finished.yml (构建跑完), 与本 workflow 自己。
+# 一个源仓库一个 source (secret SRC_REPO_<SOURCE>, 与 src-build.yml 共用)。
+#
+# 和 src-build.yml 一样只是固定的骨架, 做什么都在源仓库的 .github/public-build/event.py (加需求只改那边, 这里不动)。几个源仓库共用 MF 的那一份:
+# 别的源仓库跑的是 MF 主干上的 (取在旁边的 hooks/), 改动中的代码换不掉判自己的钩子。
+#   event.py images   pull_request / push / manual: 算这次要建什么, 对 src-build-<source>.yml 发 workflow_dispatch, 写回源仓库的状态
+#   event.py verify   pull_request / push: 源仓库自己的整体验收; 跨仓库的检查对着别的源仓库当前的主干 (NEIGHBORS, 取在旁边)
+#   event.py <别的>   从源仓库的 main 跑的杂事 (job task): daily 每日升级, build-failed 一次构建重跑后还是没过, sweep 补发丢了的事件, merge 把绿了的 PR 合掉
+# images 与 verify 并行、互不等, 各自对应源仓库提交上的一条 check (名字就是 job 名; 转发服务发的时候已挂成「排队中」), 由钩子认领、写结论与详情。
+# 不取消被新推送取代的那一轮: 每个提交都有自己的结论, 这里又不计分钟。
+# 本仓库公开: 钩子只往日志打一句结论, 输出与失败的详情都写进源仓库那条 check (只有看得到源仓库的人看得到)。
+#
+# 钩子拿到的环境: SOURCE、SRC_REPO、EVENT、REF、PR、BASE、BEFORE、IMAGES、PUSHED (源仓库收到推送的 epoch 秒)、CHECKS_TOKEN 与 GHA 自带的;
+# verify 之外另有 PAT_FOR_SRC_GD_DEV 与 DISPATCH_TOKEN。verify 跑的是源仓库的代码与现装的包: 除了写 check 的 token 什么都不给, .git/config 里也不留。
+#
+# 用到的 secret (权限的总表在 src-build.yml 的文件头):
+#   CHECKS_APP_CLIENT_ID / CHECKS_APP_KEY   只有 Checks: Read and write 的 GitHub App, 装在源仓库上 (转发服务用它的另一把私钥)。放在 environment `checks` 里:
+#                                    它只认 main, 别的分支上的 workflow 拿不到 —— 拿到它就能在源仓库上写出假的检查结论
+#   github.token                     对本仓库发 workflow_dispatch: actions: write (GITHUB_TOKEN 发的 workflow_dispatch 照样起 run)
+name: Source Event
+run-name: ${{ inputs.source }} ${{ inputs.event }} ${{ inputs.short }}${{ inputs.pr && format(' PR#{0}', inputs.pr) || '' }}${{ inputs.only && format(' ({0})', inputs.only) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: source key (MN / MF / MA)
+        required: true
+      event:
+        description: pull_request / push / manual / daily / build-failed / sweep / merge
+        required: true
+      ref:
+        description: source commit (full sha; a branch for events that are not about a push)
+        required: true
+      short:
+        description: short commit id shown in the run title
+        required: true
+      pr:
+        description: PR number (pull_request)
+        required: false
+      base:
+        description: PR base commit (pull_request)
+        required: false
+      before:
+        description: head before the push (push); the failed commit (build-failed)
+        required: false
+      images:
+        description: what to build (manual); what failed (build-failed)
+        required: false
+      pushed:
+        description: when the source repo received the push (epoch seconds)
+        required: false
+      only:
+        description: run just this check (re-run); empty = both
+        required: false
+
+permissions: {}
+
+env:
+  SOURCE: ${{ inputs.source }}
+  SRC_REPO: ${{ secrets[format('SRC_REPO_{0}', inputs.source)] }}
+  EVENT: ${{ inputs.event }}
+  REF: ${{ inputs.ref }}
+  PR: ${{ inputs.pr }}
+  BASE: ${{ inputs.base }}
+  BEFORE: ${{ inputs.before }}
+  IMAGES: ${{ inputs.images }}
+  PUSHED: ${{ inputs.pushed || '0' }}
+
+jobs:
+  images:
+    if: contains(fromJSON('["pull_request", "push", "manual"]'), inputs.event) && (inputs.only == '' || inputs.only == 'images')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: &checks
+      name: checks
+      deployment: false
+    permissions:
+      actions: write
+    env:
+      FILTER: --filter=blob:none   # 只要历史与几份声明: 文件内容按需取 (所以 token 要留在 remote 里)
+    steps:
+      - &names
+        name: Mask source names
+        id: names
+        run: |
+          [ -n "$SRC_REPO" ] || { echo "::error::unknown source '${{ inputs.source }}'"; exit 1; }
+          # 整串是 secret, 自动遮; 拆开的两半要自己遮 (下一步的 action 会把它们打进日志)
+          echo "::add-mask::${SRC_REPO%/*}"
+          echo "::add-mask::${SRC_REPO#*/}"
+          echo "owner=${SRC_REPO%/*}" >> "$GITHUB_OUTPUT"
+          echo "repo=${SRC_REPO#*/}" >> "$GITHUB_OUTPUT"
+          [ "$PUSHED" != 0 ] || echo "PUSHED=$(date +%s)" >> "$GITHUB_ENV"
+      - &token
+        name: Token for checks
+        id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.CHECKS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CHECKS_APP_KEY }}
+          owner: ${{ steps.names.outputs.owner }}
+          repositories: ${{ inputs.event != 'merge' && steps.names.outputs.repo || '' }}   # 合并要看装了那个 App 的全部源仓库
+          permission-checks: write
+      - &fetch
+        name: Fetch source
+        env:
+          PAT_FOR_SRC_GD_DEV: ${{ secrets.PAT_FOR_SRC_GD_DEV }}
+          HOOKS_REPO: ${{ inputs.source != 'MF' && secrets.SRC_REPO_MF || '' }}
+        run: |
+          set -euo pipefail
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${PAT_FOR_SRC_GD_DEV}@github.com/${SRC_REPO}.git"
+          [ -z "${FILTER:-}" ] || git sparse-checkout set --no-cone /.github/public-build/   # 别的由钩子自己加
+          git fetch -q ${FILTER:-} origin +refs/heads/main:refs/remotes/origin/main "$REF"
+          # 与谁比 (PR 的 base、推之前的头) 多半已在 main 的历史里; main 被改写过时再单独取, 取不到由钩子报。build-failed 的 before 是短 sha, 取不了也不用取
+          [ "$EVENT" = build-failed ] || for c in $BASE $BEFORE; do git cat-file -e "$c^{commit}" 2>/dev/null || git fetch -q ${FILTER:-} origin "$c" || true; done
+          if [ "$REF" = main ]; then git checkout -q --detach origin/main; else git checkout -q "$REF"; fi
+          while IFS= read -r w; do [ -z "$w" ] || echo "::add-mask::$w"; done < .github/public-build/mask
+          clone() { echo "::add-mask::${1#*/}"; git clone -q --depth 1 "${@:3}" "https://x-access-token:${PAT_FOR_SRC_GD_DEV}@github.com/$1.git" "$2" && git -C "$2" remote set-url origin "https://github.com/$1.git"; }
+          hook=.github/public-build/event.py
+          if [ -n "$HOOKS_REPO" ]; then
+            clone "$HOOKS_REPO" ../hooks --sparse && git -C ../hooks sparse-checkout set --no-cone /.github/public-build/
+            hook=$GITHUB_WORKSPACE/hooks/$hook
+          fi
+          [ -f "$hook" ] || { echo "::error::没有事件钩子 $hook (这个提交早于改成这样的提交): rebase 到新的 main 再推"; exit 1; }
+          echo "HOOK=$hook" >> "$GITHUB_ENV"
+          # MA 的子模块目录就是另外两个源仓库 (取当前的主干, 不取它钉着的); 别的放在旁边。别的源仓库自己的子模块照钉着的取
+          for r in ${NEIGHBORS:-}; do
+            if [ "$SOURCE" = MA ]; then clone "$r" "${r#*/}"; else clone "$r" "../${r#*/}"; fi
+          done
+          if [ -n "${NEIGHBORS:-}" ] && [ "$SOURCE" != MA ] && [ -f .gitmodules ]; then
+            git -c "url.https://x-access-token:${PAT_FOR_SRC_GD_DEV}@github.com/.insteadOf=git@github.com:" submodule update -q --init --depth 1
+          fi
+          [ "${KEEP_TOKEN:-1}" = 1 ] || git remote set-url origin "https://github.com/${SRC_REPO}.git"
+      - name: Images
+        working-directory: src
+        env: &trusted
+          CHECKS_TOKEN: ${{ steps.token.outputs.token }}
+          PAT_FOR_SRC_GD_DEV: ${{ secrets.PAT_FOR_SRC_GD_DEV }}
+          DISPATCH_TOKEN: ${{ github.token }}
+        run: python3 "$HOOK" images
+
+  verify:
+    if: contains(fromJSON('["pull_request", "push"]'), inputs.event) && (inputs.only == '' || inputs.only == 'verify')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: *checks
+    env:
+      KEEP_TOKEN: "0"   # 之后跑的是源仓库的代码
+      NEIGHBORS: ${{ inputs.source == 'MF' && secrets.SRC_REPO_MN || inputs.source == 'MN' && secrets.SRC_REPO_MF || format('{0} {1}', secrets.SRC_REPO_MF, secrets.SRC_REPO_MN) }}
+    steps:
+      - *names
+      - *token
+      - *fetch
+      - name: Verify
+        working-directory: src
+        env:
+          CHECKS_TOKEN: ${{ steps.token.outputs.token }}
+        run: python3 "$HOOK" verify
+
+  # 不对应某次推送的, 都从源仓库的 main 跑 (发的人给 ref=main): 改动中的代码碰不到它们手里的 token
+  task:
+    if: contains(fromJSON('["daily", "build-failed", "sweep", "merge"]'), inputs.event)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: *checks
+    permissions:
+      actions: write
+    concurrency:   # 同一件事同时只跑一个, 排着的只留最新一个: 它们都从头看事实, 少跑几次不漏
+      group: src-task-${{ inputs.source }}-${{ inputs.event }}-${{ inputs.before }}
+      cancel-in-progress: false
+    env:
+      FILTER: ${{ inputs.event != 'daily' && '--filter=blob:none' || '' }}   # 每日升级要改整棵树, 别的只要历史与几份声明
+    steps:
+      - *names
+      - *token
+      - *fetch
+      - name: Task
+        working-directory: src
+        env: *trusted
+        run: python3 "$HOOK" "$EVENT"
+
+  # 兜底: 钩子没把自己那条 check 收掉 (取源码失败、超时、runner 丢了) 时收成失败, 源仓库的 PR 上不留一条永远的「进行中」。
+  # 钩子正常报了失败的那一轮也会走到这里: 没有没收的, 什么都不写。
+  settle:
+    needs: [images, verify]
+    if: (failure() || cancelled()) && contains(fromJSON('["pull_request", "push"]'), inputs.event)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: *checks
+    steps:
+      - *names
+      - *token
+      - name: Settle
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          ONLY: ${{ inputs.only }}
+          RESULT: 'images: ${{ needs.images.result }}, verify: ${{ needs.verify.result }}'
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          for name in ${ONLY:-images verify}; do
+            runs=$(gh api "repos/$SRC_REPO/commits/$REF/check-runs?check_name=$name&filter=all&per_page=100")
+            open=$(jq -r '.check_runs[] | select(.status != "completed") | .id' <<< "$runs")
+            [ -n "$open" ] || [ "$(jq '.total_count' <<< "$runs")" = 0 ] || continue
+            body=$(jq -n --arg url "$URL" --arg result "$RESULT" '{status: "completed", conclusion: "failure", details_url: $url,
+              output: {title: "没跑完", summary: "这一轮没有跑到写结论的那一步 (\($result)): 取源码失败、超时, 或 runner 丢了。[构建仓的这一轮](\($url)) 里看是哪一步; 一时的问题点上面的 Re-run。"}}')
+            for id in $open; do gh api -X PATCH "repos/$SRC_REPO/check-runs/$id" --input - --silent <<< "$body"; done
+            [ -n "$open" ] || jq --arg name "$name" --arg sha "$REF" '. + {name: $name, head_sha: $sha}' <<< "$body" | gh api "repos/$SRC_REPO/check-runs" --input - --silent
+          done
+
+  # 一轮检查跑完 (成败都): 让管合并的那个源仓库 (MERGE_SOURCE) 看一眼有没有能合的
+  then-merge:
+    needs: [images, verify]
+    if: "!cancelled() && contains(fromJSON('[\"pull_request\", \"push\"]'), inputs.event)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Merge what is green
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run src-event.yml -f source=MF -f event=merge -f ref=main -f short=main

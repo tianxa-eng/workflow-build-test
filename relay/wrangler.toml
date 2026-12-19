@@ -1,0 +1,11 @@
+# 转发服务 (worker.js) 的部署配置; 步骤与要的 secret 见 README.md
+name = "src-event-relay"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+BUILD_REPO = "tianxa-eng/workflow-build-test"
+
+[observability]
+enabled = true

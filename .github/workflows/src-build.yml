@@ -5,26 +5,32 @@
 #   sparse / mask / images   取哪些路径 / 日志里遮哪些词 / images 简写 -> 名字 (状态名 public-build/<名字>)
 #   run.sh                   build job 的构建; 输出另存一份 ($RUNNER_TEMP/build.log) 给 report.sh done
 #   report.sh start|done     build job 开工时与结束时 (成败都) 的回报; 没有这个钩子或它出错时, 这里退回一句通用的状态
-#   after.sh                 build 成功之后, 同一个 source 串行的收尾
+#   after.sh                 build 成功之后, 同一个 source 串行的收尾。PR 的构建 (标题里有 " PR#") 不起它与 sync2: 它们只对源仓库 main 上的
+#                            提交有事可做, 而串行组里排着的只留最新一个, PR 的会把 main 的挤掉 (2026-12 六天里三次, 源仓库的上线进度各停了 6-16 分钟)
 #   sync2.sh                 after 之后, 自己串行组里的慢同步 (第二个 registry)
 #   report.sh job after|sync2  after / sync2 跑完 (成败都) 的回报。失败的告警也由源仓库那边发: 本仓库不存告警的 token
 # 钩子拿到的环境: SRC_REPO、REF、IMAGES、STARTED (这个 job 开工的时刻)、PAT_FOR_SRC_GD_DEV 与 GHA 自带的; build job 另有 STATUS_CONTEXT,
-# report.sh done / job 另有 STATE 与 BUILD_LOG (这个 job 里那个钩子的输出)。
+# report.sh done / job 另有 STATE 与 BUILD_LOG (这个 job 里那个钩子的输出), 失败时另有 CHECKS_TOKEN (把日志写成源仓库的 check; 那个 App 没装在这个源仓库上时是空的)。
+#
+# 没过的构建由 src-build-finished.yml 自动重跑一次; 同样的内容几次同时在建时谁先建好用谁的, 在源仓库的 run.sh 里 (这里不排队: 前一个没过时, 后面的白等一整轮)。
 #
 # 本流水线 (src-build*.yml) 用到的 secret 与各自要的权限 (换 token 时照这张表建, 不多给):
 #   SRC_REPO_<SOURCE>    源仓库的 <owner>/<名>。不是凭据: 放 secret 只为不在公开仓库里写出名字
 #   PAT_FOR_SRC_GD_DEV   fine-grained PAT, 资源 owner = 源仓库的 owner, 仓库 = 各源仓库 (+ 它们私有的子模块仓库, 只要 Contents 读):
-#                          Contents: Read and write  取源码与子模块; 收尾推发版分支; report.sh 失败时对源仓库发 repository_dispatch
-#                          Commit statuses: Read and write  report.sh 读写 public-build/<名字>; 收尾写源仓库 PR 的进度状态
-#                          Pull requests: Read and write  收尾开 / 改发版 PR、读 PR 的头提交
+#                          Contents: Read and write  取源码与子模块; 收尾推发版分支; 每日升级推它的分支; 合并 PR
+#                          Commit statuses: Read and write  report.sh 读写 public-build/<名字>; 收尾与 src-event.yml 写源仓库 PR 的进度状态
+#                          Pull requests: Read and write  收尾开 / 改发版 PR、读 PR 的头提交; src-event.yml 开升级 PR、合并绿了的 PR、给合并进来的打 label
 #                          (Metadata: Read 自动带上; 别的都不要)
+#   CHECKS_APP_CLIENT_ID / CHECKS_APP_KEY
+#                        GitHub App 的 client ID 与一把私钥: 权限只有 Checks: Read and write (写源仓库提交上的 check; 读不到代码), 装在要写 check 的源仓库上。
+#                          转发服务 (relay/) 用同一个 App 的另一把私钥。放在 environment `checks` 里 (只认 main): 别的分支上的 workflow 拿不到
 #   GHCR_TOKEN_MONO_FOR_TIANXA_GITHUB_ACTIONS
 #                        classic PAT (GitHub Packages 不认 fine-grained), scope write:packages; 账号要能写镜像所在组织的 ghcr 包
 #                          (run.sh 推 sha-<提交> 与层缓存、after.sh 移 :latest、sync2.sh 读 ghcr)
 #   TCR_REGISTRY / TCR_OWNER   第二个 registry 的地址与命名空间。不是凭据
 #   DOCKER_USERNAME_TCR / DOCKER_PASSWORD_TCR   第二个 registry 能推那个命名空间的账号 (只有 sync2 用)
-#   github.token         各 workflow 的 permissions 里逐个声明: 本文件 {} (不用), src-build-retry.yml actions: write
-# 源仓库那边对本仓库发 workflow_dispatch 的 token 存在源仓库, 只要本仓库的 Actions: Read and write。
+#   github.token         各 workflow 的 permissions 里逐个声明: 本文件 {} (不用); 要发 workflow_dispatch 或重跑的 (src-event / src-build-finished / src-cron) actions: write
+# 别处对本仓库发 workflow_dispatch 的只有转发服务, token 存在它那里, 只要本仓库的 Actions: Read and write。
 name: Source Build (reusable)
 
 on:
@@ -43,6 +49,11 @@ on:
         required: false
         type: string
         default: ""
+      after:
+        description: run the after / sync2 jobs (not for builds of a PR)
+        required: false
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -63,12 +74,17 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    environment: &checks   # CHECKS_APP_KEY 在里面 (src-event.yml 的文件头)
+      name: checks
+      deployment: false
     steps:
       - name: Fetch source
         run: |
           set -euo pipefail
           # 构建用时从这里起算 (runner 开始干活), 写进结果状态的描述: 人据此估计一次改动多久后拿到结果
           echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          echo "::add-mask::${SRC_REPO%/*}"; echo "::add-mask::${SRC_REPO#*/}"   # 拆开的两半不是 secret, 自己遮 (失败时换 token 的那一步会打进日志)
+          echo "SRC_OWNER=${SRC_REPO%/*}" >> "$GITHUB_ENV"; echo "SRC_NAME=${SRC_REPO#*/}" >> "$GITHUB_ENV"
           [ -n "$SRC_REPO" ] || { echo "::error::unknown source '${{ inputs.source }}'"; exit 1; }
           git init -q src
           cd src
@@ -118,10 +134,23 @@ jobs:
           set -o pipefail
           bash .github/public-build/run.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
 
+      - name: Token for the failure log
+        id: checks
+        if: failure()
+        continue-on-error: true   # 那个 App 没装在这个源仓库上: 没有 token, 日志只在本仓库的 run 里
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.CHECKS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CHECKS_APP_KEY }}
+          owner: ${{ env.SRC_OWNER }}
+          repositories: ${{ env.SRC_NAME }}
+          permission-checks: write
+
       - name: Report result
         if: always()
         env:
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          CHECKS_TOKEN: ${{ steps.checks.outputs.token }}
           BUILD_LOG: ${{ runner.temp }}/build.log
         run: |
           hook=src/.github/public-build/report.sh
@@ -142,8 +171,10 @@ jobs:
   # 排队中较早的那次被 concurrency 取消无妨, 收尾脚本按 registry 里已有的东西重算。
   # 只碰 ghcr、秒级结束; 慢的第二个 registry 同步在下面的 sync2, 不能放进这个串行组里挡住下一次 :latest 推进。
   after:
+    if: inputs.after
     needs: build
     runs-on: ubuntu-latest
+    environment: *checks
     concurrency:
       group: src-after-${{ inputs.source }}
       cancel-in-progress: false
@@ -153,6 +184,8 @@ jobs:
         run: |
           set -euo pipefail
           echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          echo "::add-mask::${SRC_REPO%/*}"; echo "::add-mask::${SRC_REPO#*/}"   # 拆开的两半不是 secret, 自己遮 (失败时换 token 的那一步会打进日志)
+          echo "SRC_OWNER=${SRC_REPO%/*}" >> "$GITHUB_ENV"; echo "SRC_NAME=${SRC_REPO#*/}" >> "$GITHUB_ENV"
           git init -q src
           cd src
           git remote add origin "https://x-access-token:${PAT_FOR_SRC_GD_DEV}@github.com/${SRC_REPO}.git"
@@ -177,10 +210,23 @@ jobs:
           set -o pipefail
           bash .github/public-build/after.sh 2>&1 | tee "$RUNNER_TEMP/job.log"
 
+      - name: Token for the failure log
+        id: checks
+        if: failure() && steps.fetch.outputs.run == '1'
+        continue-on-error: true   # 那个 App 没装在这个源仓库上: 没有 token, 日志只在本仓库的 run 里
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.CHECKS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CHECKS_APP_KEY }}
+          owner: ${{ env.SRC_OWNER }}
+          repositories: ${{ env.SRC_NAME }}
+          permission-checks: write
+
       - name: Report result
         if: always() && steps.fetch.outputs.run == '1'
         env:
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          CHECKS_TOKEN: ${{ steps.checks.outputs.token }}
           BUILD_LOG: ${{ runner.temp }}/job.log
         run: |
           hook=src/.github/public-build/report.sh
@@ -193,6 +239,7 @@ jobs:
   sync2:
     needs: after
     runs-on: ubuntu-latest
+    environment: *checks
     timeout-minutes: 360
     concurrency:
       group: src-sync2-${{ inputs.source }}
@@ -206,6 +253,8 @@ jobs:
         run: |
           set -euo pipefail
           echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          echo "::add-mask::${SRC_REPO%/*}"; echo "::add-mask::${SRC_REPO#*/}"   # 拆开的两半不是 secret, 自己遮 (失败时换 token 的那一步会打进日志)
+          echo "SRC_OWNER=${SRC_REPO%/*}" >> "$GITHUB_ENV"; echo "SRC_NAME=${SRC_REPO#*/}" >> "$GITHUB_ENV"
           git init -q src
           cd src
           git remote add origin "https://x-access-token:${PAT_FOR_SRC_GD_DEV}@github.com/${SRC_REPO}.git"
@@ -225,7 +274,7 @@ jobs:
 
       # 第二个 registry 在境内, 从 GitHub 的 runner 登录偶尔超时 (docker 客户端 15 秒, "context deadline exceeded")。
       # 同一台 runner 上连试 5 次、3 分钟都不通 (run 40487243601), 换一台新 runner 几分钟后就通: 所以这里只重试一次就失败,
-      # 由 src-build-retry.yml 在新 runner 上重跑这个任务 (按步骤名 "Login to second registry" 认, 改名要同步改那边)。
+      # 由 src-build-finished.yml 在新 runner 上重跑这个任务。
       - name: Login to second registry
         id: login2
         if: steps.fetch.outputs.run == '1' && env.REGISTRY2 != ''
@@ -240,7 +289,7 @@ jobs:
             echo "::warning::第二个 registry 登录失败 (第 $attempt/2 次)"
             [ "$attempt" = 2 ] || sleep 5
           done
-          echo "::error::第二个 registry 在这台 runner 上连续登录失败; src-build-retry.yml 会换一台 runner 重跑一次"
+          echo "::error::第二个 registry 在这台 runner 上连续登录失败; src-build-finished.yml 会换一台 runner 重跑一次"
           exit 1
 
       - name: Sync second registry
@@ -250,11 +299,24 @@ jobs:
           set -o pipefail
           bash .github/public-build/sync2.sh 2>&1 | tee "$RUNNER_TEMP/job.log"
 
-      # 第一次只挂在第二个 registry 的登录上: src-build-retry.yml 会换台 runner 重跑, 等重跑的结论再回报
+      - name: Token for the failure log
+        id: checks
+        if: failure() && steps.fetch.outputs.run == '1'
+        continue-on-error: true   # 那个 App 没装在这个源仓库上: 没有 token, 日志只在本仓库的 run 里
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.CHECKS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CHECKS_APP_KEY }}
+          owner: ${{ env.SRC_OWNER }}
+          repositories: ${{ env.SRC_NAME }}
+          permission-checks: write
+
+      # 第一次只挂在第二个 registry 的登录上: src-build-finished.yml 会换台 runner 重跑, 等重跑的结论再回报
       - name: Report result
         if: always() && steps.fetch.outputs.run == '1' && !(github.run_attempt == 1 && steps.login2.outcome == 'failure')
         env:
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          CHECKS_TOKEN: ${{ steps.checks.outputs.token }}
           BUILD_LOG: ${{ runner.temp }}/job.log
         run: |
           hook=src/.github/public-build/report.sh

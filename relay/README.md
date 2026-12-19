@@ -1,0 +1,33 @@
+# 转发服务 (src-event-relay)
+
+Cloudflare Worker: 源仓库 (私有) 的 GitHub webhook → 本仓库的 [`src-event.yml`](../.github/workflows/src-event.yml)。收到就发, 并立刻在源仓库的那个提交上挂出
+「排队中」的 check。人在源仓库里点 Re-run、点 check 上的按钮, 也经它变成本仓库的一轮; 源仓库写的告警由它发到 Telegram。做什么、为什么都在 [`worker.js`](worker.js) 的文件头。
+
+代码放在这里 (公开仓), 不放源仓库: Cloudflare 从 Git 自动部署时只需要读本仓库。源仓库的名字不写进来, 只出现在 webhook 的正文里。
+
+| 文件 | 用途 |
+|---|---|
+| `worker.js` | 全部逻辑 |
+| `wrangler.toml` | 部署配置 |
+| `worker.test.mjs` | 行为测试 (`node --test`), 改了由 `relay-test.yml` 跑 |
+
+## 部署
+- 手动: 在本目录 `npx wrangler deploy`。自动: Cloudflare 控制台 → 这个 Worker → Settings → Builds, 连上本仓库, Root directory 填 `relay`。
+- 机密 (`npx wrangler secret put <名>`), 每个只存在这里一处:
+
+| 名 | 是什么 |
+|---|---|
+| `WEBHOOK_SECRET` | 源仓库的 webhook 与下面那个 App 的 webhook 都填它 (`openssl rand -hex 32`) |
+| `DISPATCH_TOKEN` | fine-grained PAT: 只选本仓库, 只要 Actions: Read and write。要用拥有本仓库的账号建 (协作者的账号选不到它) |
+| `CHECKS_APP_CLIENT_ID` / `CHECKS_APP_KEY` | GitHub App 的 Client ID 与一把私钥 (下载的 PEM 原样)。App 的权限只有 Checks: Read and write, 装在源仓库上, 要用拥有源仓库的账号建 (私有的 App 只能装在自己账号上); 它的 webhook 填 `https://<本服务>/` (点 Re-run 与按钮经它) |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | 告警用的 bot 与群; 不给就不告警 |
+
+- 源仓库的 webhook: Payload URL `https://<本服务>/<source 的小写>` (如 `/mf`; 不出镜像的加 `?only=verify`), Content type `application/json`, 事件选 Pull requests、Pushes 与 Statuses。
+
+加一个源仓库: 本仓库加 secret `SRC_REPO_<SOURCE>`, 那个 App 装上它, 它挂上 webhook; 这里不用改。
+
+## 出事时
+- 它整个不在也不会丢事件: `src-cron.yml` 每 20 分钟自查一次, 缺了检查的提交补发。
+- 源仓库的提交上两条 check 是失败, 标题「没能发到构建仓」: 标题里有 GitHub 的回应 (401/403 是 `DISPATCH_TOKEN` 过期或权限不对, 404 是 `src-event.yml` 不在 main 上)。修好后点 Re-run。
+- 连 check 都没有: 看源仓库 Settings → Webhooks → Recent Deliveries 那一次的回应正文 (401 是 `WEBHOOK_SECRET` 对不上; `checks failed: …` 是 App 的私钥或安装不对), 在那里点 Redeliver 重发。
+- 实时日志: `npx wrangler tail`; 历史: 控制台 → 这个 Worker → Logs。

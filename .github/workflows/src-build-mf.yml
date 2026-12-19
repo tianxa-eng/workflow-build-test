@@ -25,4 +25,5 @@ jobs:
       source: MF
       ref: ${{ inputs.ref }}
       images: ${{ inputs.images }}
+      after: ${{ !contains(inputs.short, ' PR#') }}
     secrets: inherit
