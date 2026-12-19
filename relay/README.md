@@ -17,6 +17,7 @@ Cloudflare Worker: 源仓库 (私有) 的 GitHub webhook → 本仓库的 [`src-
 - 手动: 在本目录 `npm ci`, 再 `npx cf deploy` (第一次先 `npx cf auth login`, 没有浏览器的机器加 `--no-browser`; 或者给 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID`)。
 - 自动: Cloudflare 控制台 → 这个 Worker → Settings → Builds, 连上本仓库, Root directory 填 `relay`, Deploy command 填 `npx cf deploy`; 开着非 main 分支的构建时, 那边的命令 (Non-production branch deploy command 或 Preview command) 填 `npx cf deploy --dry-run`: 只打包、核配置, 不上传。不用 `npx cf previews deploy`: 它不收带定时 (`triggers`) 的配置, 直接报错。控制台给的默认命令在这里都会失败。依赖由 Builds 自己装 (`npm clean-install`), Build command 留空。
 - 只核不发: `npx cf deploy --dry-run`, 不用登录 (`relay-test.yml` 每次都跑)。
+- 报 `Unknown file extension ".ts"`: 这台机器的 Node 不会直接跑 `.ts` (cf 读 `cloudflare.config.ts` 靠它)。系统包管理器装的 Node 常这样, 如 Ubuntu 软件源的 `nodejs`; `node -p process.config.variables.node_use_amaro` 打出 `false` 就是。不用换系统的 Node, 借一个官方的跑: `npx -y node@24 node_modules/cf/bin/cf deploy` (打包时 cf 起的子进程也用它)。登录与存机密不读这个文件, 在本目录以外跑、加上 `--worker src-event-relay` 即可。
 - 机密 (`npx cf workers secrets update <名> --type secret_text`, 值从标准输入给或在提示里粘贴; Worker 名从 `cloudflare.config.ts` 读), 每个只存在这里一处。`cf deploy` 不动已有的机密:
 
 | 名 | 是什么 |
