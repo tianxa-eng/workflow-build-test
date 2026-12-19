@@ -1,0 +1,35 @@
+# 源仓库要定时做的 (公开仓的定时不计分钟): 每天一次上游升级; 每 20 分钟自查一次 —— 事件丢了的提交补发检查 (转发服务没收到、没发出去, 或它整个不在), 再看一眼有没有能合的。
+# GitHub 的定时是尽力而为的排队, 忙时会晚几个小时: 自查只是兜底, 平时的事件由转发服务一两秒内送到。
+name: Source Cron
+
+on:
+  schedule:
+    - cron: "47 15 * * *"
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DAILY: ${{ github.event.schedule == '47 15 * * *' }}
+      HAS_MF: ${{ secrets.SRC_REPO_MF != '' }}
+      HAS_MN: ${{ secrets.SRC_REPO_MN != '' }}
+      HAS_MA: ${{ secrets.SRC_REPO_MA != '' }}
+    steps:
+      - name: Send
+        run: |
+          set -euo pipefail
+          send() { gh workflow run src-event.yml -f source="$1" -f event="$2" -f ref=main -f short=main; }
+          if [ "$DAILY" = true ]; then
+            for s in MF MN; do v=HAS_$s; [ "${!v}" != true ] || send "$s" daily; done
+            exit 0
+          fi
+          for s in MF MN MA; do v=HAS_$s; [ "${!v}" != true ] || send "$s" sweep; done
+          send MF merge

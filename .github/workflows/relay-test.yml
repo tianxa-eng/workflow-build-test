@@ -1,0 +1,21 @@
+# 转发服务 (relay/) 的单测。它由 Cloudflare 从 main 自动部署 (relay/README.md), 合并前在这里核。
+name: Relay test
+
+on:
+  pull_request:
+    paths: [relay/**, .github/workflows/src-event.yml, .github/workflows/relay-test.yml]
+  push:
+    branches: [main]
+    paths: [relay/**, .github/workflows/src-event.yml, .github/workflows/relay-test.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: node --test
+        working-directory: relay
