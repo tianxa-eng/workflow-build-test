@@ -18,6 +18,7 @@
 #   CHECKS_APP_CLIENT_ID / CHECKS_APP_KEY   只有 Checks: Read and write 的 GitHub App, 装在源仓库上 (转发服务用它的另一把私钥)。放在 environment `checks` 里:
 #                                    它只认 main, 别的分支上的 workflow 拿不到 —— 拿到它就能在源仓库上写出假的检查结论
 #   github.token                     对本仓库发 workflow_dispatch: actions: write (GITHUB_TOKEN 发的 workflow_dispatch 照样起 run)
+# 引用的 action 钉到提交 (行尾写着版本): tag 能被人挪走, 而它们的进程里有上面那把私钥与 registry 的口令。
 name: Source Event
 run-name: ${{ inputs.source }} ${{ inputs.event }} ${{ inputs.short }}${{ inputs.pr && format(' PR#{0}', inputs.pr) || '' }}${{ inputs.only && format(' ({0})', inputs.only) || '' }}
 
@@ -95,12 +96,13 @@ jobs:
       - &token
         name: Token for checks
         id: token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e   # v3.5.0
         with:
           client-id: ${{ secrets.CHECKS_APP_CLIENT_ID }}
           private-key: ${{ secrets.CHECKS_APP_KEY }}
           owner: ${{ steps.names.outputs.owner }}
-          repositories: ${{ inputs.event != 'merge' && steps.names.outputs.repo || '' }}   # 合并要看装了那个 App 的全部源仓库
+          # 合并与每日那一轮 (到期的流程复盘) 要看装了那个 App 的全部源仓库
+          repositories: ${{ !contains(fromJSON('["merge", "daily"]'), inputs.event) && steps.names.outputs.repo || '' }}
           permission-checks: write
       - &fetch
         name: Fetch source

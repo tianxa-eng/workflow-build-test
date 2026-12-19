@@ -1,7 +1,8 @@
 # 转发服务 (src-event-relay)
 
 Cloudflare Worker: 源仓库 (私有) 的 GitHub webhook → 本仓库的 [`src-event.yml`](../.github/workflows/src-event.yml)。收到就发, 并立刻在源仓库的那个提交上挂出
-「排队中」的 check。人在源仓库里点 Re-run、点 check 上的按钮, 也经它变成本仓库的一轮; 源仓库写的告警由它发到 Telegram。做什么、为什么都在 [`worker.js`](worker.js) 的文件头。
+「排队中」的 check。人在源仓库里点 Re-run、点 check 上的按钮, 也经它变成本仓库的一轮; 源仓库写的告警由它发到 Telegram; 每天一次的上游升级与每 20 分钟一次的自查
+也由它按点起 (GitHub 自己的定时会晚几个小时)。做什么、为什么都在 [`worker.js`](worker.js) 的文件头。
 
 代码放在这里 (公开仓), 不放源仓库: Cloudflare 从 Git 自动部署时只需要读本仓库。源仓库的名字不写进来, 只出现在 webhook 的正文里。
 
@@ -27,7 +28,7 @@ Cloudflare Worker: 源仓库 (私有) 的 GitHub webhook → 本仓库的 [`src-
 加一个源仓库: 本仓库加 secret `SRC_REPO_<SOURCE>`, 那个 App 装上它, 它挂上 webhook; 这里不用改。
 
 ## 出事时
-- 它整个不在也不会丢事件: `src-cron.yml` 每 20 分钟自查一次, 缺了检查的提交补发。
+- 某次事件没收到、没发出去: 20 分钟内自查 (`src-cron.yml`) 会补发。它整个不在: GitHub 自己的定时也起 `src-cron.yml`, 不丢事件, 但要晚几个小时。
 - 源仓库的提交上两条 check 是失败, 标题「没能发到构建仓」: 标题里有 GitHub 的回应 (401/403 是 `DISPATCH_TOKEN` 过期或权限不对, 404 是 `src-event.yml` 不在 main 上)。修好后点 Re-run。
 - 连 check 都没有: 看源仓库 Settings → Webhooks → Recent Deliveries 那一次的回应正文 (401 是 `WEBHOOK_SECRET` 对不上; `checks failed: …` 是 App 的私钥或安装不对), 在那里点 Redeliver 重发。
 - 实时日志: `npx wrangler tail`; 历史: 控制台 → 这个 Worker → Logs。
