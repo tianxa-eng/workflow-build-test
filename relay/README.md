@@ -10,6 +10,7 @@ Cloudflare Worker: 源仓库 (私有) 的 GitHub webhook → 本仓库的 [`src-
 |---|---|
 | `worker.js` | 全部逻辑 |
 | `cloudflare.config.ts` | 部署配置 (cf 读它); `vite.config.mts` 是打包, `package.json` 锁着 cf 与打包用的版本 |
+| `build-repo.mjs` | 部署时推出构建仓是谁 (worker 的 `BUILD_REPO`): 先看环境变量 `BUILD_REPO`, 再看 `GITHUB_REPOSITORY`, 再看 git 的 origin; 推不出就不部署。不写死, 换账号、另建构建仓都不用改 |
 | `worker.test.mjs` | 行为测试 (`node --test`), 改了由 `relay-test.yml` 跑 |
 
 ## 部署

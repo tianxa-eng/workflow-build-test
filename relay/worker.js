@@ -14,7 +14,7 @@
 // 它手里对源仓库只有一样权限: 写 check (那个 App 只有 Checks 权限, 读不到代码)。源仓库的名字只来自 webhook 的正文, 不写在这里 (本仓库公开);
 // 哪个源仓库用路径认: webhook 的 Payload URL 是 https://<本服务>/mf -> src-event.yml 的 source=MF; 只要一条 check 的加上 ?only=verify。
 //
-// 环境 (cf workers secrets update; BUILD_REPO 在 cloudflare.config.ts):
+// 环境 (cf workers secrets update; BUILD_REPO 是本仓库, 部署时由 build-repo.mjs 推出来):
 //   WEBHOOK_SECRET   源仓库 webhook 与 App webhook 共用的 secret
 //   DISPATCH_TOKEN   fine-grained PAT: 只给本仓库的 Actions: Read and write
 //   CHECKS_APP_CLIENT_ID / CHECKS_APP_KEY   只有 Checks: Read and write 的 GitHub App 的 client ID 与一把私钥 (GitHub 下载的 PEM 原样)
