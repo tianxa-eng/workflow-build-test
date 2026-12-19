@@ -17,15 +17,30 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803   # v6.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
+        with:
+          node-version: 22
       - run: node --test
         working-directory: relay
+      # 下面三步要 cf 与打包用的依赖 (版本锁在 package-lock.json)
+      - run: npm ci --no-audit --no-fund
+        working-directory: relay
+      # 部署配置的类型: 写错字段名、给错类型, 这里就报, 不等部署
+      - run: npx tsc
+        working-directory: relay
+      - name: Build and check the deploy without uploading
+        working-directory: relay
+        env:
+          DO_NOT_TRACK: "1"
+        run: npx cf deploy --dry-run
       # node 收的, Workers 的运行时不一定收 (例: 导出一个字符串): 那样部署时才被拒, 线上还是旧的一版。在真的运行时里起一次
       - name: Boot in the Workers runtime
         working-directory: relay
         env:
-          WRANGLER_SEND_METRICS: "false"
+          DO_NOT_TRACK: "1"
         run: |
-          npx -y wrangler@4.176.0 dev --port 8799 > /tmp/dev.log 2>&1 &
+          # 写明 127.0.0.1: 不写时 vite 听 localhost, runner 上它解析成 ::1, 下面的 curl 一直连不上 (#12 第一轮)
+          npx cf dev -- --port 8799 --host 127.0.0.1 > /tmp/dev.log 2>&1 &
           for _ in $(seq 60); do
             sleep 1
             [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8799/)" != 405 ] || exit 0
