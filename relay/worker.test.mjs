@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac, createPublicKey, createVerify, generateKeyPairSync } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import worker, { CHECKS, CRONS, dispatch, planPush, readRound, writeRound } from "./worker.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
@@ -201,8 +201,8 @@ test("两条 check 的名字就是 src-event.yml 的两个 job, 发的 inputs �
 });
 
 test("定时: 按点起 src-cron.yml, 每天一次的那条是上游升级; 没起成, 控制台里是失败", async () => {
-  const crons = [.../crons = \[(.*)\]/.exec(readFileSync(new URL("./wrangler.toml", import.meta.url), "utf8"))[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  assert.ok(crons.includes(CRONS.daily), "wrangler.toml 的 crons 与 worker.js 的 CRONS 对不上: 上游升级再也不会跑");
+  const crons = [...readFileSync(new URL("./cloudflare.config.ts", import.meta.url), "utf8").matchAll(/schedule: "([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(crons.includes(CRONS.daily), "cloudflare.config.ts 的 triggers 与 worker.js 的 CRONS 对不上: 上游升级再也不会跑");
   const calls = fakeGithub();
   for (const cron of crons) await worker.scheduled({ cron }, ENV);
   assert.deepEqual(calls.map((c) => [c.path, c.token, c.body.ref, c.body.inputs]), crons.map((cron) => ["repos/t/build/actions/workflows/src-cron.yml/dispatches", "tok", "main", { daily: String(cron === CRONS.daily) }]));
@@ -210,4 +210,15 @@ test("定时: 按点起 src-cron.yml, 每天一次的那条是上游升级; 没�
   assert.match(yml, /^      daily:$/m, "多给一个没声明的 input, GitHub 整个拒绝 (422)");
   fakeGithub({ "/dispatches": [403, { message: "no" }] });
   await assert.rejects(worker.scheduled({ cron: CRONS.daily }, ENV), /src-cron\.yml: HTTP 403/);
+});
+
+test("部署工具只用 cf: 本目录与 workflow 里不再有 Wrangler (它的配置、依赖、命令都不认 cloudflare.config.ts)", () => {
+  const here = new URL("./", import.meta.url), flows = new URL("../.github/workflows/", import.meta.url);
+  assert.ok(!existsSync(new URL("wrangler.toml", here)), "wrangler.toml 还在: cf 不读它, 改了也不生效");
+  const files = [
+    ...readdirSync(here).filter((f) => f !== "worker.test.mjs" && /\.(js|mjs|ts|mts|json|md|toml)$/.test(f)).map((f) => new URL(f, here)),
+    ...readdirSync(flows).map((f) => new URL(f, flows)),
+  ];
+  const left = files.filter((u) => /wrangler/i.test(readFileSync(u, "utf8"))).map((u) => u.pathname.split("/").slice(-2).join("/"));
+  assert.deepEqual(left, [], "还提到 Wrangler");
 });
