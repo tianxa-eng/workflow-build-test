@@ -9,12 +9,12 @@
 // 可能让某个 PR 变成能合的 (PR 关了、换了标签、不再是草稿; 会话写的状态变绿): 让 MERGE_SOURCE 那个源仓库看一眼 (event=merge, 规则在它的 merge.py)。
 // 源仓库在某个提交上写了 ALERT_CONTEXT 这条状态: 把它的描述与链接发到 Telegram 告警群。bot 的 token 只在这里: 本仓库公开, 源仓库的 Actions 可能没有分钟。
 // fork 来的 PR 不转: 那边的 run 拿着读写源仓库的 token 跑 PR 的代码。
-// 定时 (wrangler.toml 的 crons): 按点起 src-cron.yml。不用 GitHub 自己的定时: 同一条每天一次的定时, 2026-12 的 14 次里晚了 4 到 20 小时才起。
+// 定时 (cloudflare.config.ts 的 triggers): 按点起 src-cron.yml。不用 GitHub 自己的定时: 同一条每天一次的定时, 2026-12 的 14 次里晚了 4 到 20 小时才起。
 //
 // 它手里对源仓库只有一样权限: 写 check (那个 App 只有 Checks 权限, 读不到代码)。源仓库的名字只来自 webhook 的正文, 不写在这里 (本仓库公开);
 // 哪个源仓库用路径认: webhook 的 Payload URL 是 https://<本服务>/mf -> src-event.yml 的 source=MF; 只要一条 check 的加上 ?only=verify。
 //
-// 环境 (wrangler secret put; BUILD_REPO 在 wrangler.toml):
+// 环境 (cf workers secrets update; BUILD_REPO 在 cloudflare.config.ts):
 //   WEBHOOK_SECRET   源仓库 webhook 与 App webhook 共用的 secret
 //   DISPATCH_TOKEN   fine-grained PAT: 只给本仓库的 Actions: Read and write
 //   CHECKS_APP_CLIENT_ID / CHECKS_APP_KEY   只有 Checks: Read and write 的 GitHub App 的 client ID 与一把私钥 (GitHub 下载的 PEM 原样)
@@ -29,7 +29,7 @@ const MERGE_SOURCE = "MF"; // 管合并的那个源仓库 (src-event.yml 的 the
 const ALERT_CONTEXT = "告警"; // 源仓库 image_versions.py 的同名常量
 const SESSION_STATUS = /^(agent |agent\/|先合并 )/; // 会话 (不经本仓库的 run) 写的状态: 变绿了没有别的事件会来说
 const NO_COMMIT = "0".repeat(40);
-export const CRONS = { daily: "47 15 * * *" }; // wrangler.toml 的 crons 里每天一次的那条; 别的都是自查 (导出的要是对象: Workers 的运行时不收字符串)
+export const CRONS = { daily: "47 15 * * *" }; // cloudflare.config.ts 的 triggers 里每天一次的那条; 别的都是自查 (导出的要是对象: Workers 的运行时不收字符串)
 // GitHub 等 webhook 的回应最多 10 秒: 发 dispatch 连重试最多 DISPATCH_MS, 再留一次 TRY_MS 给挂 check
 const TRY_MS = 3000;
 const DISPATCH_MS = 6500;
