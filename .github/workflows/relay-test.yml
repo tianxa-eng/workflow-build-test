@@ -39,7 +39,8 @@ jobs:
         env:
           DO_NOT_TRACK: "1"
         run: |
-          npx cf dev -- --port 8799 > /tmp/dev.log 2>&1 &
+          # 写明 127.0.0.1: 不写时 vite 听 localhost, runner 上它解析成 ::1, 下面的 curl 一直连不上 (#12 第一轮)
+          npx cf dev -- --port 8799 --host 127.0.0.1 > /tmp/dev.log 2>&1 &
           for _ in $(seq 60); do
             sleep 1
             [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8799/)" != 405 ] || exit 0
