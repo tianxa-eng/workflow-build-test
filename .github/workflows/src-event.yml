@@ -212,17 +212,25 @@ jobs:
             [ -n "$open" ] || jq --arg name "$name" --arg sha "$REF" '. + {name: $name, head_sha: $sha}' <<< "$body" | gh api "repos/$SRC_REPO/check-runs" --input - --silent
           done
 
-  # 一轮检查跑完 (成败都): 让管合并的那个源仓库 (MERGE_SOURCE) 看一眼有没有能合的
+  # PR 推了新提交: 马上让管合并的那个源仓库看一眼, 不等检查跑完 —— PR 上的标签说的是 "现在可以合并", 新提交还没验过, 要立刻摘掉
+  merge-now:
+    if: inputs.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: &may-dispatch
+      actions: write
+    steps: &look-at-merges
+      - name: Look at what can be merged
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run src-event.yml -f source=MF -f event=merge -f ref=main -f short=main
+
+  # 一轮检查跑完 (成败都): 再看一眼有没有能合的
   then-merge:
     needs: [images, verify]
     if: "!cancelled() && contains(fromJSON('[\"pull_request\", \"push\"]'), inputs.event)"
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Merge what is green
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: gh workflow run src-event.yml -f source=MF -f event=merge -f ref=main -f short=main
+    permissions: *may-dispatch
+    steps: *look-at-merges
