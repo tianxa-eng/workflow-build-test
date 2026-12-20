@@ -9,7 +9,7 @@ export default defineConfig({
 		compatibilityFlags: ["nodejs_compat"],
 		entrypoint: "worker.js",
 		observability: { enabled: true },
-		// 每天一次上游升级 (15:47 UTC); 每 20 分钟自查一次 (worker.js 的 scheduled -> src-cron.yml)
+		// 每天一次上游升级 (15:47 UTC); 每 20 分钟自查一次 (worker.js 的 scheduled)
 		triggers: [triggers.scheduled({ schedule: "47 15 * * *" }), triggers.scheduled({ schedule: "*/20 * * * *" })],
 		env: {
 			BUILD_REPO: bindings.text(buildRepo()), // 本仓库: 部署时推出来, 怎么推见 build-repo.mjs
