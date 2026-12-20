@@ -3,14 +3,15 @@
 #
 # 这里只是固定的骨架, 每一步做什么都在源仓库的 .github/public-build/ 里 (源仓库加需求只改那边, 这里不动):
 #   sparse / mask / images   取哪些路径 / 日志里遮哪些词 / images 简写 -> 名字 (状态名 public-build/<名字>)
-#   run.sh                   build job 的构建; 输出另存一份 ($RUNNER_TEMP/build.log) 给 report.sh done
-#   report.sh start|done     build job 开工时与结束时 (成败都) 的回报; 没有这个钩子或它出错时, 这里退回一句通用的状态
+#   run.sh                   build job 的构建; 输出另存一份 ($RUNNER_TEMP/build.log) 给 report.py done
 #   after.sh                 build 成功之后, 同一个 source 串行的收尾。PR 的构建 (标题里有 " PR#") 不起它与 sync2: 它们只对源仓库 main 上的
 #                            提交有事可做, 而串行组里排着的只留最新一个, PR 的会把 main 的挤掉 (2026-12 六天里三次, 源仓库的上线进度各停了 6-16 分钟)
 #   sync2.sh                 after 之后, 自己串行组里的慢同步 (第二个 registry)
-#   report.sh job after|sync2  after / sync2 跑完 (成败都) 的回报。失败的告警也由源仓库那边发: 本仓库不存告警的 token
-# 钩子拿到的环境: SRC_REPO、REF、IMAGES、STARTED (这个 job 开工的时刻)、PAT_FOR_SRC_GD_DEV 与 GHA 自带的; build job 另有 STATUS_CONTEXT,
-# report.sh done / job 另有 STATE 与 BUILD_LOG (这个 job 里那个钩子的输出), 失败时另有 CHECKS_TOKEN (把日志写成源仓库的 check; 那个 App 没装在这个源仓库上时是空的)。
+# 回报是几个源仓库共用的, 在 MA 主干上的 tools/pipeline/report.py (放在旁边的 hooks/, 每个 job 现取):
+#   report.py start|done     build job 开工时与结束时 (成败都); 没取到它或它出错时, 这里退回一句通用的状态
+#   report.py job after|sync2  after / sync2 跑完 (成败都)。失败的告警也由那边发: 本仓库不存告警的 token
+# 钩子拿到的环境: SRC_REPO、REF、IMAGES、STARTED (这个 job 开工的时刻)、PAT_FOR_SRC_GD_DEV、PIPELINE_DIR (共用代码在哪) 与 GHA 自带的; build job 另有 STATUS_CONTEXT,
+# report.py done / job 另有 STATE 与 BUILD_LOG (这个 job 里那个钩子的输出), 失败时另有 CHECKS_TOKEN (把日志写成源仓库的 check; 那个 App 没装在这个源仓库上时是空的)。
 #
 # 没过的构建由 src-build-finished.yml 自动重跑一次; 同样的内容几次同时在建时谁先建好用谁的, 在源仓库的 run.sh 里 (这里不排队: 前一个没过时, 后面的白等一整轮)。
 #
@@ -18,7 +19,7 @@
 #   SRC_REPO_<SOURCE>    源仓库的 <owner>/<名>。不是凭据: 放 secret 只为不在公开仓库里写出名字
 #   PAT_FOR_SRC_GD_DEV   fine-grained PAT, 资源 owner = 源仓库的 owner, 仓库 = 各源仓库 (+ 它们私有的子模块仓库, 只要 Contents 读):
 #                          Contents: Read and write  取源码与子模块; 收尾推发版分支; 每日升级推它的分支; 合并 PR
-#                          Commit statuses: Read and write  report.sh 读写 public-build/<名字>; 收尾与 src-event.yml 写源仓库 PR 的进度状态
+#                          Commit statuses: Read and write  report.py 读写 public-build/<名字>; 收尾与 src-event.yml 写源仓库 PR 的进度状态
 #                          Pull requests: Read and write  收尾开 / 改发版 PR、读 PR 的头提交; src-event.yml 开升级 PR、合并绿了的 PR、给合并进来的打 label
 #                          (Metadata: Read 自动带上; 别的都不要)
 #   CHECKS_APP_CLIENT_ID / CHECKS_APP_KEY
@@ -63,6 +64,7 @@ concurrency:
 
 env:
   SRC_REPO: ${{ secrets[format('SRC_REPO_{0}', inputs.source)] }}
+  PIPELINE_REPO: ${{ secrets.SRC_REPO_MA }}
   PAT_FOR_SRC_GD_DEV: ${{ secrets.PAT_FOR_SRC_GD_DEV }}
   REF: ${{ inputs.ref }}
   IMAGES: ${{ inputs.images }}
@@ -107,12 +109,23 @@ jobs:
           fi
           git log -1 --format='%H %s'
 
+      - &pipeline
+        name: Fetch reporting hook
+        run: |
+          set -euo pipefail
+          # 回报与收尾要的共用代码 (MA 主干上的 tools/pipeline/)。取不到不拦构建: 回报退回通用的那一句
+          [ -n "$PIPELINE_REPO" ] || { echo "::warning::没有 secret SRC_REPO_MA"; exit 0; }
+          echo "::add-mask::${PIPELINE_REPO#*/}"
+          git clone -q --depth 1 --sparse "https://x-access-token:${PAT_FOR_SRC_GD_DEV}@github.com/${PIPELINE_REPO}.git" hooks || { echo "::warning::取不到回报的钩子"; exit 0; }
+          git -C hooks sparse-checkout set --no-cone /tools/pipeline/
+          git -C hooks remote set-url origin "https://github.com/${PIPELINE_REPO}.git"
+          echo "PIPELINE_DIR=$GITHUB_WORKSPACE/hooks/tools/pipeline" >> "$GITHUB_ENV"
+
       - name: Report start
         run: |
-          hook=src/.github/public-build/report.sh
-          if [ -f "$hook" ]; then
-            bash "$hook" start && exit 0
-            echo "::warning::源仓库的 report.sh start 出错, 退回通用的回报"
+          if [ -f "${PIPELINE_DIR:-}/report.py" ]; then
+            (cd src && python3 "$PIPELINE_DIR/report.py" start) && exit 0
+            echo "::warning::report.py start 出错, 退回通用的回报"
           fi
           curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $PAT_FOR_SRC_GD_DEV" \
             "https://api.github.com/repos/$SRC_REPO/statuses/$REF" \
@@ -153,10 +166,9 @@ jobs:
           CHECKS_TOKEN: ${{ steps.checks.outputs.token }}
           BUILD_LOG: ${{ runner.temp }}/build.log
         run: |
-          hook=src/.github/public-build/report.sh
-          if [ -f "$hook" ]; then
-            bash "$hook" done && exit 0
-            echo "::warning::源仓库的 report.sh done 出错, 退回通用的回报"
+          if [ -f "${PIPELINE_DIR:-}/report.py" ]; then
+            (cd src && python3 "$PIPELINE_DIR/report.py" done) && exit 0
+            echo "::warning::report.py done 出错, 退回通用的回报"
           fi
           context=${STATUS_CONTEXT:-public-build${IMAGES:+/$IMAGES}}  # 空 = 源码没取到 (Fetch source 失败), 只知道简写
           took=$(( $(date +%s) - STARTED ))
@@ -195,6 +207,8 @@ jobs:
           while IFS= read -r w; do [ -z "$w" ] || echo "::add-mask::$w"; done < .github/public-build/mask
           [ -f .github/public-build/after.sh ] && echo "run=1" >> "$GITHUB_OUTPUT" || echo "nothing to do"
 
+      - *pipeline
+
       - name: Login to registry
         if: steps.fetch.outputs.run == '1'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550   # v4.8.0
@@ -228,10 +242,9 @@ jobs:
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
           CHECKS_TOKEN: ${{ steps.checks.outputs.token }}
           BUILD_LOG: ${{ runner.temp }}/job.log
+        working-directory: src
         run: |
-          hook=src/.github/public-build/report.sh
-          [ -f "$hook" ] || exit 0
-          bash "$hook" job after || echo "::warning::源仓库的 report.sh job after 出错: 这一步的结论没回报到源仓库"
+          python3 "${PIPELINE_DIR:-}/report.py" job after || echo "::warning::report.py job after 没跑成: 这一步的结论没回报到源仓库"
 
   # 第二个 registry (境内, 链路慢, 一次可达数小时) 的同步: 源码里有 .github/public-build/sync2.sh 才跑。
   # 自己的串行组, 与 after 互不排队; 排队的只留最新一个 (连着合并多个提交时合并成只拷最新那个)。
@@ -263,6 +276,8 @@ jobs:
           git checkout -q "$REF"
           while IFS= read -r w; do [ -z "$w" ] || echo "::add-mask::$w"; done < .github/public-build/mask
           [ -f .github/public-build/sync2.sh ] && echo "run=1" >> "$GITHUB_OUTPUT" || echo "nothing to do"
+
+      - *pipeline
 
       - name: Login to registry
         if: steps.fetch.outputs.run == '1'
@@ -318,8 +333,7 @@ jobs:
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
           CHECKS_TOKEN: ${{ steps.checks.outputs.token }}
           BUILD_LOG: ${{ runner.temp }}/job.log
+        working-directory: src
         run: |
-          hook=src/.github/public-build/report.sh
-          [ -f "$hook" ] || exit 0
-          bash "$hook" job sync2 || echo "::warning::源仓库的 report.sh job sync2 出错: 这一步的结论没回报到源仓库"
+          python3 "${PIPELINE_DIR:-}/report.py" job sync2 || echo "::warning::report.py job sync2 没跑成: 这一步的结论没回报到源仓库"
 
