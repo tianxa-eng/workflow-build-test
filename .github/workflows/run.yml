@@ -1,0 +1,164 @@
+# 源仓库 (私有) 的流水线在这里跑: 公开仓不计分钟。本文件只是起机器的空壳, 一轮做什么它不认得: 取来 MA 主干上的 tools/, 跑 tools/pipeline/run.py。
+# 加一种、改一种都只动那边。谁发: 转发服务 (relay/) 收到源仓库的事件、到点, 与那边的程序自己 (算出要建的、要接着做的)。inputs 各是什么意思在那边的 jobs.py。
+#
+# 这里只管两件事:
+#   给哪些凭据    job = verify 跑的是还没审过的代码与现装的包: 只给取源码的与写检查结论的, 另起一种 job, 别的凭据发不到那台机器上。别的全给。
+#   接着做什么    一轮完了 (成败、超时、机器丢了都算; 照 follow), 另起一台干净的机器跑 run.py follow: 上一台跑过源仓库的代码, 不让它决定下一步。
+# 源仓库的代码、结论与日志都不进这里的日志 (公开的): 只有一句过没过。inputs 由那边的程序从事件的文件里读, 不经环境变量: 每一步的环境变量会打进日志。
+#
+# 凭据 (换 token 时照这张表建, 不多给; 谁来建、存在哪在 MA 的 tools/pipeline/SETUP.md)。标 [env] 的放在 environment `checks` 里: 它只认 main, 别的分支上的 workflow 拿不到
+#   SRC_REPO_<SOURCE>            源仓库的 <owner>/<名>。不是凭据: 放 secret 只为不在公开仓库里写出名字
+#   PAT_FOR_SRC_GD_DEV [env]     fine-grained PAT, 各源仓库与它们私有的子模块: Contents、Commit statuses、Pull requests 读写
+#   CHECKS_APP_CLIENT_ID / CHECKS_APP_KEY [env]   只有 Checks: Read and write 的 GitHub App (转发服务用它的另一把私钥)。拿到它就能在源仓库上写出假的检查结论
+#   GHCR_TOKEN_MONO_FOR_TIANXA_GITHUB_ACTIONS     classic PAT, write:packages (GitHub Packages 不认 fine-grained)
+#   TCR_REGISTRY / TCR_OWNER / DOCKER_USERNAME_TCR / DOCKER_PASSWORD_TCR   第二个 registry
+#   github.token                 对本仓库发 workflow_dispatch: actions: write (GITHUB_TOKEN 发的 workflow_dispatch 照样起 run)
+# 引用的 action 钉到提交 (行尾写着版本): tag 能被人挪走, 而它的进程里有那把私钥。
+name: Run
+run-name: ${{ inputs.title || 'tick' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: source key
+        required: true
+      job:
+        description: what to run
+        required: true
+      args:
+        description: its arguments (JSON)
+        default: "{}"
+      title:
+        description: shown as the run title
+        required: true
+      group:
+        description: runs with the same group queue up, only the newest waits; empty = do not queue
+        default: ""
+      timeout:
+        description: minutes
+        default: "30"
+      follow:
+        description: hand over to the next step when done (always / failed / empty)
+        default: ""
+  schedule:   # 只当兜底, 给转发服务整个不在的时候: GitHub 的定时会晚几个小时 (2026-12 每天一次的 14 次里晚了 4 到 20 小时)
+    - cron: "*/20 * * * *"
+
+permissions: {}
+
+concurrency:
+  group: ${{ inputs.group || (github.event_name == 'schedule' && 'tick') || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  SRC_REPO: ${{ secrets[format('SRC_REPO_{0}', inputs.source || 'MF')] }}
+  PIPELINE_REPO: ${{ secrets.SRC_REPO_MA }}
+
+jobs:
+  verify:
+    if: inputs.job == 'verify'
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(inputs.timeout || '30') }}
+    environment: &checks
+      name: checks
+      deployment: false
+    steps:
+      - &names
+        name: Mask source names
+        id: names
+        run: |
+          [ -n "$SRC_REPO" ] && [ -n "$PIPELINE_REPO" ] || { echo "::error::unknown source"; exit 1; }
+          # 整串是 secret, 自动遮; 拆开的两半要自己遮 (下一步的 action 会把它们打进日志)
+          for repo in "$SRC_REPO" "$PIPELINE_REPO"; do echo "::add-mask::${repo%/*}"; echo "::add-mask::${repo#*/}"; done
+          echo "owner=${SRC_REPO%/*}" >> "$GITHUB_OUTPUT"
+          echo "repo=${SRC_REPO#*/}" >> "$GITHUB_OUTPUT"
+      - name: Token for checks
+        id: token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e   # v3.5.0
+        with:
+          client-id: ${{ secrets.CHECKS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CHECKS_APP_KEY }}
+          owner: ${{ steps.names.outputs.owner }}
+          repositories: ${{ steps.names.outputs.repo }}
+          permission-checks: write
+      - &pipeline
+        name: Fetch the pipeline
+        env:
+          PAT_FOR_SRC_GD_DEV: ${{ secrets.PAT_FOR_SRC_GD_DEV }}
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${PAT_FOR_SRC_GD_DEV}@github.com/${PIPELINE_REPO}.git" "$RUNNER_TEMP/pipeline"
+          cd "$RUNNER_TEMP/pipeline"
+          git sparse-checkout set tools
+          git remote set-url origin "https://github.com/${PIPELINE_REPO}.git"
+          echo "RUN=$PWD/tools/pipeline/run.py" >> "$GITHUB_ENV"
+      - name: Run
+        env:
+          PAT_FOR_SRC_GD_DEV: ${{ secrets.PAT_FOR_SRC_GD_DEV }}
+          CHECKS_TOKEN: ${{ steps.token.outputs.token }}
+        run: exec python3 "$RUN"   # exec: 不留一个带着凭据的 shell 在旁边
+
+  run:
+    if: inputs.job != 'verify'
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(inputs.timeout || '30') }}
+    environment: *checks
+    permissions: &may-dispatch
+      actions: write
+    steps:
+      - *names
+      - &every-repo   # 合并、发版这些要看装了那个 App 的全部源仓库
+        name: Token for checks
+        id: token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e   # v3.5.0
+        with:
+          client-id: ${{ secrets.CHECKS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CHECKS_APP_KEY }}
+          owner: ${{ steps.names.outputs.owner }}
+          permission-checks: write
+      - *pipeline
+      - name: Run
+        env:
+          PAT_FOR_SRC_GD_DEV: ${{ secrets.PAT_FOR_SRC_GD_DEV }}
+          CHECKS_TOKEN: ${{ steps.token.outputs.token }}
+          DISPATCH_TOKEN: ${{ github.token }}
+          REGISTRY_TOKEN: ${{ secrets.GHCR_TOKEN_MONO_FOR_TIANXA_GITHUB_ACTIONS }}
+          MIRROR_HOST: ${{ secrets.TCR_REGISTRY }}
+          MIRROR_ORG: ${{ secrets.TCR_OWNER }}
+          MIRROR_USER: ${{ secrets.DOCKER_USERNAME_TCR }}
+          MIRROR_PASSWORD: ${{ secrets.DOCKER_PASSWORD_TCR }}
+        run: exec python3 "$RUN"
+      # 那个 token 只有一小时, 一轮可以更久: 没过的换一把新的, 补写没写进去的
+      - name: Token again
+        id: again
+        if: failure() && env.RUN != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e   # v3.5.0
+        with:
+          client-id: ${{ secrets.CHECKS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CHECKS_APP_KEY }}
+          owner: ${{ steps.names.outputs.owner }}
+          permission-checks: write
+      - name: Write what is left
+        if: failure() && env.RUN != ''
+        env:
+          PAT_FOR_SRC_GD_DEV: ${{ secrets.PAT_FOR_SRC_GD_DEV }}
+          CHECKS_TOKEN: ${{ steps.again.outputs.token }}
+        run: exec python3 "$RUN" leftover
+
+  follow:
+    needs: [verify, run]
+    if: always() && (inputs.follow == 'always' || inputs.follow == 'failed' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: *checks
+    permissions: *may-dispatch
+    steps:
+      - *names
+      - *every-repo
+      - *pipeline
+      - name: Follow
+        env:
+          JOB_RESULT: ${{ inputs.job == 'verify' && needs.verify.result || needs.run.result }}
+          PAT_FOR_SRC_GD_DEV: ${{ secrets.PAT_FOR_SRC_GD_DEV }}
+          CHECKS_TOKEN: ${{ steps.token.outputs.token }}
+          DISPATCH_TOKEN: ${{ github.token }}
+        run: exec python3 "$RUN" follow
