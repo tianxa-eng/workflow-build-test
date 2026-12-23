@@ -1,0 +1,20 @@
+# 每季度一个 PR, 一起升: 各 workflow 引用的 action (run.yml 里的那几个进程里有凭据, 所以钉在提交上, 也就没人替它们换), 转发服务的部署工具。
+# 合并后马上看一眼 run.yml 的下一轮起不起得来: 它只在 main 上跑得到, PR 上验不了, 起不来就 revert。
+version: 2
+multi-ecosystem-groups:
+  tools:
+    schedule:
+      interval: quarterly
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: tools
+    cooldown:
+      default-days: 14
+  - package-ecosystem: npm
+    directory: /relay
+    patterns: ["*"]
+    multi-ecosystem-group: tools
+    cooldown:
+      default-days: 14
