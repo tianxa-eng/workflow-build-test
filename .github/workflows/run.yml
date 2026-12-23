@@ -10,6 +10,7 @@
 #   SRC_REPO_<SOURCE>            源仓库的 <owner>/<名>。不是凭据: 放 secret 只为不在公开仓库里写出名字
 #   PAT_FOR_SRC_GD_DEV [env]     fine-grained PAT, 各源仓库与它们私有的子模块: Contents、Commit statuses、Pull requests 读写
 #   CHECKS_APP_CLIENT_ID / CHECKS_APP_KEY [env]   只有 Checks: Read and write 的 GitHub App (转发服务用它的另一把私钥)。拿到它就能在源仓库上写出假的检查结论
+#   SOURCE_ENV_<SOURCE> [env]    那个源仓库自己的脚本要用的凭据, 一行一个 KEY=VALUE, 可以没有。给哪个脚本由那边的程序定
 #   GHCR_TOKEN_MONO_FOR_TIANXA_GITHUB_ACTIONS     classic PAT, write:packages (GitHub Packages 不认 fine-grained)
 #   TCR_REGISTRY / TCR_OWNER / DOCKER_USERNAME_TCR / DOCKER_PASSWORD_TCR   第二个 registry
 #   github.token                 对本仓库发 workflow_dispatch: actions: write (GITHUB_TOKEN 发的 workflow_dispatch 照样起 run)
@@ -126,6 +127,7 @@ jobs:
           MIRROR_ORG: ${{ secrets.TCR_OWNER }}
           MIRROR_USER: ${{ secrets.DOCKER_USERNAME_TCR }}
           MIRROR_PASSWORD: ${{ secrets.DOCKER_PASSWORD_TCR }}
+          SOURCE_ENV: ${{ secrets[format('SOURCE_ENV_{0}', inputs.source)] }}
         run: exec python3 "$RUN"
       # 那个 token 只有一小时, 一轮可以更久: 没过的换一把新的, 补写没写进去的
       - name: Token again
