@@ -124,8 +124,8 @@ export function writeExternalId(inputs, sha) {
   return JSON.stringify(dropEmpty(told)).replaceAll(sha, "@");
 }
 export function readExternalId(text, sha, extra) {
-  const { source, job, args = {}, title, group = "", timeout = "30", follow = "" } = JSON.parse(text.replaceAll("@", sha));
-  return { source, job, args: JSON.stringify({ ...args, ...extra }), title, group, timeout, follow };
+  const { source, job, args = {}, title, group = "", timeout = "30", follow = "", arches } = JSON.parse(text.replaceAll("@", sha));
+  return { source, job, args: JSON.stringify({ ...args, ...extra }), title, group, timeout, follow, ...(arches && { arches }) }; // arches: 上次起了几种架构的机器, 重跑也要起齐
 }
 const dropEmpty = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v));
 

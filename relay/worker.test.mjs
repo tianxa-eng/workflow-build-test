@@ -146,7 +146,7 @@ test("Re-run 整组: 重跑没过的那几条, 都过了就全部重跑; 别的 
 });
 
 test("构建失败的日志、每日升级那条点 Re-run: 照它记着的再来一轮, 那一轮自己会写, 不挂排队中", async () => {
-  const build = { source: "MF", job: "build", args: { ref: "@", name: "k3s", code: "k3", attempt: "1" }, title: "MF ccccccc k3", group: "build-MF-@-k3", timeout: "300", follow: "always" };
+  const build = { source: "MF", job: "build", args: { ref: "@", name: "k3s", code: "k3", attempt: "1" }, title: "MF ccccccc k3", group: "build-MF-@-k3", timeout: "300", follow: "always", arches: '["amd64", "arm64"]' };
   const daily = { source: "MF", job: "daily", title: "MF daily", group: "daily-MF", timeout: "30", follow: "failed" };
   for (const [name, told] of [["build/k3s 日志", build], ["每日升级", daily]]) {
     const calls = fakeGithub();
@@ -183,12 +183,13 @@ test("源仓库写的告警状态发到 Telegram; 没配 token 时 webhook 页�
   assert.equal((await send("status", payload)).status, 502);
 });
 
-test("发的 inputs 与 run.yml 声明的一样, 而它不认得任何一种 job (verify 除外: 它不给别的凭据)", async () => {
+test("发的 inputs 都是 run.yml 声明了的, 而它不认得任何一种 job (verify 除外: 它不给别的凭据)", async () => {
   const yml = readFileSync(new URL("../.github/workflows/run.yml", import.meta.url), "utf8");
   const declared = [...yml.slice(yml.indexOf("inputs:"), yml.indexOf("  schedule:")).matchAll(/^      (\w+):/gm)].map((m) => m[1]);
   const calls = fakeGithub();
   await send("pull_request", pull("opened"));
-  for (const inputs of runsOf(calls)) assert.deepEqual(Object.keys(inputs), declared, "多给一个没声明的 input, GitHub 整个拒绝 (422)");
+  const again = readExternalId('{"source":"MF","job":"build","title":"x","arches":"[]"}', C, {});
+  for (const inputs of [...runsOf(calls), again]) assert.deepEqual(Object.keys(inputs).filter((name) => !declared.includes(name)), [], "多给一个没声明的 input, GitHub 整个拒绝 (422)");
   assert.deepEqual([...new Set([...yml.matchAll(/inputs\.job [!=]= '(\w+)'/g)].map((m) => m[1]))], ["verify"]);
   const isolated = yml.slice(yml.indexOf("\n  verify:"), yml.indexOf("\n  run:"));
   const given = [...isolated.matchAll(/secrets\.(\w+)|github\.token|permissions:/g)].map((m) => m[1] ?? m[0]);
