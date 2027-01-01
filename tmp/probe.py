@@ -65,13 +65,20 @@ say("host", run("sh", "-c", "sw_vers; uname -m; sysctl -n hw.model; csrutil stat
 # ssh to ourselves
 run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/tmp/probe_key")
 ssh_dir = pathlib.Path.home() / ".ssh"; ssh_dir.mkdir(mode=0o700, exist_ok=True)
-with (ssh_dir / "authorized_keys").open("a") as f: f.write(pathlib.Path("/tmp/probe_key.pub").read_text())
+with (ssh_dir / "authorized_keys").open("a") as f: f.write("\n" + pathlib.Path("/tmp/probe_key.pub").read_text())
+run("chmod", "go-w", str(pathlib.Path.home()), str(ssh_dir))
+run("sudo", "dseditgroup", "-o", "edit", "-a", os.environ["USER"], "-t", "user", "com.apple.access_ssh")
+run("sudo", "sh", "-c", "echo 'StrictModes no' > /etc/ssh/sshd_config.d/000-probe.conf")
 os.chmod(ssh_dir / "authorized_keys", 0o600)
 run("sudo", "systemsetup", "-f", "-setremotelogin", "on")
 run("sudo", "launchctl", "enable", "system/com.openssh.sshd")
 run("sudo", "launchctl", "bootstrap", "system", "/System/Library/LaunchDaemons/ssh.plist")
 time.sleep(2)
-say("ssh", ssh("id -un; launchctl managername; umask")[1])
+code, text = ssh("id -un; launchctl managername; umask")
+say("ssh", text)
+if code:
+    say("why", run("sh", "-c", "ls -lde ~ ~/.ssh ~/.ssh/authorized_keys; cat /etc/ssh/sshd_config.d/*; dscl . -read /Groups/com.apple.access_ssh; log show --last 1m --predicate 'process CONTAINS \"sshd\"' | tail -20")[1])
+    raise SystemExit("cannot ssh to this machine")
 
 # 1. install the pinned archive
 say("install", ssh(f"""set -e; cd /tmp; curl -fsSL -o cua.tgz https://github.com/trycua/cua/releases/download/cua-driver-rs-v{VERSION}/cua-driver-rs-{VERSION}-darwin-universal.tar.gz
