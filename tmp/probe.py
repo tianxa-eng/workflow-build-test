@@ -39,7 +39,7 @@ def install_hermes():
     return run("sh", "-c", f"""set -e; sudo install -d -o {ME} /opt/hermes /opt/data /opt/hermes-runtime
 command -v uv || (curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/opt/hermes-tools INSTALLER_NO_MODIFY_PATH=1 sh) 2>&1 | tail -1
 curl -fsSL https://github.com/NousResearch/hermes-agent/archive/refs/tags/v1.1.2.tar.gz | tar xz -C /opt/hermes --strip-components 1
-cd /opt/hermes; U=$(command -v uv || echo /opt/hermes-tools/uv); time $U sync --quiet --frozen --no-dev --python 3.14 --extra computer-use; .venv/bin/python --version; du -sh .venv""", timeout=500)[1][-1500:]
+cd /opt/hermes; U=$(command -v uv || echo /opt/hermes-tools/uv); export UV_NO_PROGRESS=1; time $U sync --frozen --no-dev --python 3.14 --extra computer-use; .venv/bin/python --version; du -sh .venv""", timeout=500)[1]
 
 
 say("host", run("sh", "-c", "sw_vers; uname -m; id -un; dscl . -read /Users/$USER UserShell; command -v uv fish bash python3; bash --version | head -1; python3 --version; df -h / | tail -1")[1])
@@ -62,7 +62,7 @@ say("ssh, through fish", ssh("status is-login; echo fish $version; launchctl man
 SETUP = (HERE / "init.sh").read_text()
 def setup(): return there(f"mkdir -p /opt/hermes-runtime/desktop; cat > /opt/hermes-runtime/desktop/init.sh <<'SETUP_EOF'\n{SETUP}\nSETUP_EOF\nsh /opt/hermes-runtime/desktop/init.sh < /dev/null; echo RT_RC=$?", timeout=300)[1]
 say("first run", setup()); time.sleep(3); shot("guide")
-say("asks nothing twice", run("sh", "-c", "pgrep -fl cua-driver; cat /opt/hermes-runtime/desktop/grant.log")[1])
+say("guide", run("sh", "-c", "pgrep -fl 'permissions grant'; cat /opt/hermes-runtime/desktop/grant.log")[1])
 
 
 def status():
@@ -75,6 +75,7 @@ def watch(title, seconds):
     last, started = None, time.time()
     while time.time() - started < seconds:
         now = status()
+        now.get("source", {}).clear()
         if now != last:
             say(f"{title} +{time.time() - started:.0f}s", now); last = now
         if now.get("direct_capture_verification"): break
@@ -108,15 +109,18 @@ if not status().get("direct_capture_verification"):
     say("third run", setup())
 
 # ── hermes, its driver reached over ssh ──
-say("hermes", hermes.result())
+built = hermes.result(); say("hermes", "\n".join(line for line in built.splitlines() if not line.startswith((" + ", "+ "))), 5000)
 driver = pathlib.Path("/opt/hermes-tools/driver"); driver.write_text("#!/bin/sh\nexec " + " ".join(SSH) + " \"/bin/sh -c 'exec " + BIN + " $*'\"\n"); driver.chmod(0o755)
-pathlib.Path("/opt/data/config.yaml").write_text("terminal: {backend: ssh, ssh_host: 127.0.0.1, ssh_user: " + ME + "}\nbot_desktop: {placement: gateway}\n")
+pathlib.Path("/opt/data/config.yaml").write_text("terminal: {ssh_host: 127.0.0.1, ssh_user: " + ME + "}\n")
+run("sudo", "install", "-d", "-o", ME, "/etc/hermes"); pathlib.Path("/etc/hermes/config.yaml").write_text("terminal: {backend: ssh}\nbot_desktop: {placement: gateway}\n")
 HENV = {"HERMES_HOME": "/opt/data", "HOME": "/opt/data", "HERMES_CUA_DRIVER_CMD": str(driver), "HERMES_INTERACTIVE": "1", "HERMES_DISABLE_LAZY_INSTALLS": "1"}
-say("hermes config get", run("/opt/hermes/.venv/bin/hermes", "config", "get", "--json", "--raw", "terminal", env=HENV, timeout=120)[1][:600])
+say("managed settings", run("sh", "-c", "/opt/hermes/.venv/bin/hermes config get --json bot_desktop; /opt/hermes/.venv/bin/hermes config get --json terminal.backend; /opt/hermes/.venv/bin/hermes config set a.b.c.host 127.0.0.1; cat /opt/data/config.yaml", env=HENV, timeout=120)[1][:900])
 run("swiftc", "-o", "/tmp/ask", str(HERE / "ask.swift"), timeout=180)
 pathlib.Path("/tmp/note.txt").write_text("")
 run("open", "-a", "TextEdit", "/tmp/note.txt"); time.sleep(4)
 say("use", run("/opt/hermes/.venv/bin/python", str(HERE / "use.py"), str(driver), env=HENV, timeout=240)[1], 9000)
 say("note on disk", pathlib.Path("/tmp/note.txt").read_text())
 shot("end")
+run("sh", "-c", f"cp /opt/data/cache/images/* {OUT}/")
+say("log of the guide", run("sh", "-c", "pgrep -fl 'permissions grant'; cat /opt/hermes-runtime/desktop/grant.log")[1])
 say("taken away", there(f"{BIN} stop; for s in Accessibility ScreenCapture; do tccutil reset $s com.trycua.driver; done; rm -rf {APP} ~/.cua-driver ~/Library/Caches/cua-driver; pgrep -fl cua-driver; ls {APP}")[1])

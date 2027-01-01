@@ -3,6 +3,7 @@ import json, subprocess, sys, time
 
 sys.path.insert(0, "/opt/hermes")
 import model_tools  # noqa: F401  registers the built-in tools
+from PIL import Image, ImageChops
 from tools.computer_use import tool
 from tools.computer_use.cua_backend import CuaDriverBackend, cua_driver_child_env
 from tools.computer_use.cua_backend_session import _CuaDriverSession
@@ -40,17 +41,24 @@ def act(action, **args):
     return text
 
 
+def picture(told): return Image.open(json.loads(told)["screenshot_path"]).convert("RGB")
+
+
 backend = Backend(); started = time.time(); backend.start(); print(f"connected {time.time() - started:.1f}s", flush=True)
-act("capture", app="screen")
 act("list_windows")
 seen = act("capture", app="TextEdit")
 act("type", text="typed from another machine")
 act("key", keys="cmd+s"); time.sleep(1)
+before = picture(act("capture", app="screen"))
 asking = subprocess.Popen(["/tmp/ask"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True); time.sleep(5)
-act("capture", app="screen")
-act("list_windows")
-act("capture", app="coreautha")
+after = picture(act("capture", app="screen"))
+changed = ImageChops.difference(before, after).convert("L").point(lambda level: 255 if level > 40 else 0).getbbox()
+print("changed by the dialog", changed, after.size, "still asking", asking.poll() is None, subprocess.run(["pgrep", "-fl", "coreautha|ask"], capture_output=True, text=True).stdout)
 act("type", text="nope")
-act("click", element=1)
-asking.kill()
+print("still asking", asking.poll() is None); asking.kill()
+subprocess.run(["/Applications/CuaDriver.app/Contents/MacOS/cua-driver", "stop"]); time.sleep(2)
+print("---- the daemon is gone")
+act("capture", app="screen")
+backend.stop(); backend = Backend(); started = time.time(); backend.start(); print(f"connected again {time.time() - started:.1f}s", flush=True)
+act("capture", app="screen")
 backend.stop()

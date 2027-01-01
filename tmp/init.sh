@@ -25,8 +25,9 @@ fi
 "$C" telemetry disable
 "$C" status >/dev/null 2>&1 || open -n -g -a "$A" --args serve --no-overlay
 for i in $(seq 1 40); do "$C" status >/dev/null 2>&1 && break; sleep 0.5; done
-"$C" status || { echo "守护进程 20 秒没起来: $(id -un) 在这台的屏幕上登录着吗?"; exit 4; }
+"$C" status >/dev/null 2>&1 || { echo "守护进程 20 秒没起来: $(id -un) 在这台的屏幕上登录着吗?"; exit 4; }
+echo "cua-driver running"
 missing=$(missing_permissions)
 [ -n "$missing" ] || { echo ready; exit 0; }
-pgrep -f "cua-driver permissions grant" >/dev/null || nohup "$C" permissions grant >> "$D/grant.log" 2>&1 < /dev/null &
-echo "还差主人在这台的屏幕上点一次 (只有这一次, 引导已经打开):"; echo "$missing"; exit 9
+pgrep -f "permissions grant" >/dev/null || { nohup sh -c 'i=0; until "$0" permissions grant || [ $((i += 1)) -ge 10 ]; do sleep 2; done' "$C" >> "$D/grant.log" 2>&1 < /dev/null & }
+echo "还差主人在这台的屏幕上点一次 (只有这一次, 引导已经打开, 开着半小时):"; echo "$missing"; exit 9
