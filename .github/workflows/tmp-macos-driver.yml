@@ -1,4 +1,4 @@
-# Temporary experiment, never merged: can cua-driver, started over ssh on macOS 15 (Intel), see and fill a LocalAuthentication password dialog?
+# Temporary experiment, never merged: set up and use cua-driver on a fresh macOS 15 (Intel) machine, over ssh.
 name: tmp macos driver probe
 on:
   pull_request:
