@@ -183,14 +183,14 @@ test("源仓库写的告警状态发到 Telegram; 没配 token 时 webhook 页�
   assert.equal((await send("status", payload)).status, 502);
 });
 
-test("发的 inputs 都是 run.yml 声明了的, 而它不认得任何一种 job (verify 除外: 它不给别的凭据)", async () => {
+test("发的 inputs 都是 run.yml 声明了的, 而它不认得任何一种 job (verify 与 trial 除外: 它们不给别的凭据)", async () => {
   const yml = readFileSync(new URL("../.github/workflows/run.yml", import.meta.url), "utf8");
   const declared = [...yml.slice(yml.indexOf("inputs:"), yml.indexOf("  schedule:")).matchAll(/^      (\w+):/gm)].map((m) => m[1]);
   const calls = fakeGithub();
   await send("pull_request", pull("opened"));
   const again = readExternalId('{"source":"MF","job":"build","title":"x","arches":"[]"}', C, {});
   for (const inputs of [...runsOf(calls), again]) assert.deepEqual(Object.keys(inputs).filter((name) => !declared.includes(name)), [], "多给一个没声明的 input, GitHub 整个拒绝 (422)");
-  assert.deepEqual([...new Set([...yml.matchAll(/inputs\.job [!=]= '(\w+)'/g)].map((m) => m[1]))], ["verify"]);
+  assert.deepEqual([...new Set([...yml.matchAll(/inputs\.job [!=]= '(\w+)'/g)].map((m) => m[1]))], ["verify", "trial"]);
   const isolated = yml.slice(yml.indexOf("\n  verify:"), yml.indexOf("\n  run:"));
   const given = [...isolated.matchAll(/secrets\.(\w+)|github\.token|permissions:/g)].map((m) => m[1] ?? m[0]);
   assert.deepEqual([...new Set(given)].sort(), ["CHECKS_APP_CLIENT_ID", "CHECKS_APP_KEY", "PAT_FOR_SRC_GD_DEV"], "跑的是没审过的代码: 推镜像的、起别的 run 的都不能发到那台机器上");

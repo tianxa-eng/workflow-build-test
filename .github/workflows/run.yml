@@ -2,8 +2,9 @@
 # 加一种、改一种都只动那边。谁发: 转发服务 (relay/) 收到源仓库的事件、到点, 与那边的程序自己 (算出要建的、要接着做的)。inputs 各是什么意思在那边的 jobs.py。
 #
 # 这里只管三件事:
-#   给哪些凭据    job = verify 跑的是还没审过的代码与现装的包: 只给取源码的与写检查结论的, 另起一种 job, 别的凭据发不到那台机器上。别的全给。
+#   给哪些凭据    job = verify 与 trial 跑的是还没审过的代码与现装的包: 只给取源码的与写检查结论的, 另起一种 job, 别的凭据发不到那台机器上。别的全给。
 #   几台机器      照 arches: 一种架构一台, 一起跑同一条命令 (建几种平台的镜像: 各在同架构的机器上建, 不经 QEMU 模拟); 没给就是一台 amd64 的。各做哪一份、谁收尾由那边的程序定。
+#                 trial 只有一台, arches 里写的就是 runner 的名字 (如 macos-15-intel: 要在真的 macOS 上跑的)。
 #   接着做什么    一轮完了 (几台都完了; 成败、超时、机器丢了都算; 照 follow), 另起一台干净的机器跑 run.py follow: 上一台跑过源仓库的代码, 不让它决定下一步。
 # 源仓库的代码、结论与日志都不进这里的日志 (公开的): 只有一句过没过。inputs 由那边的程序从事件的文件里读, 不经环境变量: 每一步的环境变量会打进日志。
 #
@@ -44,7 +45,7 @@ on:
         description: hand over to the next step when done (always / failed / empty)
         default: ""
       arches:
-        description: machine architectures, one machine each (JSON list of amd64 / arm64); empty = one amd64
+        description: machine architectures, one machine each (JSON list of amd64 / arm64; for a trial its one runner label); empty = one amd64
         default: ""
   schedule:   # 只当兜底, 给转发服务整个不在的时候: GitHub 的定时会晚几个小时 (2026-12 每天一次的 14 次里晚了 4 到 20 小时)
     - cron: "*/20 * * * *"
@@ -61,8 +62,8 @@ env:
 
 jobs:
   verify:
-    if: inputs.job == 'verify'
-    runs-on: ubuntu-latest
+    if: inputs.job == 'verify' || inputs.job == 'trial'
+    runs-on: ${{ fromJSON(inputs.arches || '["ubuntu-latest"]')[0] }}
     timeout-minutes: ${{ fromJSON(inputs.timeout || '30') }}
     environment: &checks
       name: checks
@@ -103,7 +104,7 @@ jobs:
         run: exec python3 "$RUN"   # exec: 不留一个带着凭据的 shell 在旁边
 
   run:
-    if: inputs.job != 'verify'
+    if: inputs.job != 'verify' && inputs.job != 'trial'
     strategy:
       fail-fast: false   # 一台没过, 别的照样做完: 重跑时只剩没过的那一种
       matrix:
@@ -167,8 +168,9 @@ jobs:
       - *pipeline
       - name: Follow
         env:
-          JOB_RESULT: ${{ inputs.job == 'verify' && needs.verify.result || needs.run.result }}
+          JOB_RESULT: ${{ (inputs.job == 'verify' || inputs.job == 'trial') && needs.verify.result || needs.run.result }}
           PAT_FOR_SRC_GD_DEV: ${{ secrets.PAT_FOR_SRC_GD_DEV }}
           CHECKS_TOKEN: ${{ steps.token.outputs.token }}
           DISPATCH_TOKEN: ${{ github.token }}
+          REGISTRY_TOKEN: ${{ secrets.GHCR_TOKEN_MONO_FOR_TIANXA_GITHUB_ACTIONS }}   # trial 过了由这一台记下来: 跑它的那台没有写镜像仓的凭据
         run: exec python3 "$RUN" follow
