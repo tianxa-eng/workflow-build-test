@@ -30,7 +30,7 @@ def say(title, result="", limit=3000):
 def call(tool, args, socket="", timeout=60):
     """Arguments travel on stdin, never in argv."""
     started = time.time()
-    code, out = ssh(f"{BIN} call {tool}" + (f" --socket {socket}" if socket else ""), stdin=json.dumps(args), timeout=timeout)
+    code, out = ssh(f"{BIN} call {tool}" + (f" --socket {socket}" if socket else ""), stdin=json.dumps({"session": "probe", **args}), timeout=timeout)
     start = out.find("{")
     try:
         value = json.JSONDecoder().raw_decode(out[start:])[0] if start >= 0 else {"text": out}
@@ -113,14 +113,23 @@ import plistlib, datetime
 far = datetime.datetime(3024, 1, 1)
 plist = pathlib.Path.home() / "Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
 plist.parent.mkdir(parents=True, exist_ok=True)
+say("approvals the image ships", run("sh", "-c", f"ls -la '{plist.parent}'; plutil -p '{plist}'")[1])
+ssh(f"{BIN} stop"); run("killall", "replayd")
 plist.write_bytes(plistlib.dumps({"com.trycua.driver": {"kScreenCaptureAlertableUsageCount": 0, "kScreenCaptureApprovalLastAlerted": far, "kScreenCaptureApprovalLastUsed": far,
                                                          "kScreenCapturePrivacyHintDate": far, "kScreenCapturePrivacyHintPolicy": 2592000}}, fmt=plistlib.FMT_BINARY))
-run("killall", "replayd"); ssh(f"{BIN} stop"); time.sleep(1)
+run("killall", "replayd"); time.sleep(1)
+say("approvals now", run("plutil", "-p", str(plist))[1])
 say("restart", start_daemon())
-say("permissions status", ssh(f"{BIN} permissions status --json")[1])
+say("capture after approval", {k: v for k, v in call("get_desktop_state", {"screenshot_out_file": "/tmp/probe-out/desktop-first.png"})["out"].items() if k != "elements"})
+say("approvals after a capture", run("plutil", "-p", str(plist))[1])
 
 # 4. a real system password dialog
-run("sudo", "dscl", ".", "-passwd", f"/Users/{os.environ['USER']}", PASSWORD)
+me = os.environ["USER"]
+for attempt in (["dscl", ".", "-passwd", f"/Users/{me}", PASSWORD], ["sysadminctl", "-resetPasswordFor", me, "-newPassword", PASSWORD],
+                ["sh", "-c", f"dscl . -delete /Users/{me} AuthenticationAuthority; dscl . -passwd /Users/{me} {PASSWORD}"]):
+    say("set password via " + attempt[0], str(run("sudo", *attempt)))
+    if run("dscl", ".", "-authonly", me, PASSWORD)[0] == 0:
+        break
 say("password set", str(run("dscl", ".", "-authonly", os.environ["USER"], PASSWORD)))
 say("compile", str(run("swiftc", "-o", "/tmp/ask", str(HERE / "ask.swift"), timeout=180)))
 asking = ask(); time.sleep(5); shot("dialog")
@@ -134,6 +143,9 @@ def find_dialog(socket=""):
         listed = call("list_windows", {"pid": pid, "on_screen_only": True}, socket)
         for w in listed["out"].get("windows", []):
             state = call("get_window_state", {"pid": pid, "window_id": w["window_id"], "tree_format": "elements", "include_screenshot": False}, socket)
+            if not socket:
+                text = call("get_window_state", {"pid": pid, "window_id": w["window_id"], "tree_format": "markdown", "include_screenshot": False})
+                say("markdown tree", str(text["out"].get("tree_markdown")))
             yield pid, w, state, listed["seconds"]
 
 
