@@ -5,8 +5,7 @@ OUT = pathlib.Path("/tmp/probe-out"); OUT.mkdir(exist_ok=True)
 HERE = pathlib.Path(__file__).resolve().parent
 APP = "/Applications/CuaDriver.app"; BIN = f"{APP}/Contents/MacOS/cua-driver"
 ME, BEGAN = os.environ["USER"], time.time()
-BREW = "/usr/local/bin" if os.uname().machine == "x86_64" else "/opt/homebrew/bin"
-os.environ["PATH"] = f"{BREW}:{os.environ['PATH']}"
+SHELLS = "/opt/hermes-tools/shells/bin"
 print_lock = threading.Lock()
 
 
@@ -32,7 +31,10 @@ def shot(name): run("screencapture", "-x", str(OUT / f"{name}.png"))
 
 
 # ── tools, in the background ──
-def install_brew(): return run("brew", "install", "--quiet", "bash", "fish", timeout=400, env={"HOMEBREW_NO_AUTO_UPDATE": "1", "HOMEBREW_NO_INSTALL_CLEANUP": "1", "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK": "1"})[1][-900:]
+def install_shells():
+    return run("sh", "-c", """set -e; curl -fsSL --retry 3 -o /opt/hermes-tools/micromamba https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-1/micromamba-osx-64
+chmod +x /opt/hermes-tools/micromamba; time /opt/hermes-tools/micromamba create --quiet --yes --root-prefix /opt/hermes-tools/mamba --prefix /opt/hermes-tools/shells --channel conda-forge bash=5.3 fish=4.10
+ls /opt/hermes-tools/shells/bin | tr '\\n' ' ' | cut -c1-300""", timeout=200)[1][-1500:]
 def install_hermes():
     return run("sh", "-c", f"""set -e; sudo install -d -o {ME} /opt/hermes /opt/data /opt/hermes-runtime
 command -v uv || (curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/opt/hermes-tools INSTALLER_NO_MODIFY_PATH=1 sh) 2>&1 | tail -1
@@ -43,7 +45,7 @@ cd /opt/hermes; U=$(command -v uv || echo /opt/hermes-tools/uv); time $U sync --
 say("host", run("sh", "-c", "sw_vers; uname -m; id -un; dscl . -read /Users/$USER UserShell; command -v uv fish bash python3; bash --version | head -1; python3 --version; df -h / | tail -1")[1])
 run("sudo", "install", "-d", "-o", ME, "/opt/hermes-tools", "/opt/hermes-runtime")
 pool = concurrent.futures.ThreadPoolExecutor()
-brewing, hermes = pool.submit(install_brew), pool.submit(install_hermes)
+shells, hermes = pool.submit(install_shells), pool.submit(install_hermes)
 
 # ── ssh to this machine, login shell fish ──
 run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/tmp/probe_key")
@@ -52,8 +54,8 @@ with (ssh_dir / "authorized_keys").open("a") as f: f.write("\n" + pathlib.Path("
 os.chmod(ssh_dir / "authorized_keys", 0o600)
 run("sudo", "dseditgroup", "-o", "edit", "-a", ME, "-t", "user", "com.apple.access_ssh")
 run("sudo", "sh", "-c", "echo 'StrictModes no' > /etc/ssh/sshd_config.d/000-probe.conf; launchctl enable system/com.openssh.sshd; launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist")
-say("brew", brewing.result())
-say("chsh", run("sh", "-c", f"sudo dscl . -create /Users/{ME} UserShell {BREW}/fish; dscl . -read /Users/{ME} UserShell; {BREW}/bash --version | head -1; {BREW}/fish --version")[1])
+say("shells", shells.result())
+say("chsh", run("sh", "-c", f"sudo dscl . -create /Users/{ME} UserShell {SHELLS}/fish; dscl . -read /Users/{ME} UserShell; {SHELLS}/bash --version | head -1; {SHELLS}/fish --version")[1])
 say("ssh, through fish", ssh("status is-login; echo fish $version; launchctl managername")[1])
 
 # ── the setup script, as a person would be asked to finish it ──
